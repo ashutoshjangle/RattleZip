@@ -5,7 +5,7 @@ usage: make_page.py [--owner GITHUB-NAME]
 
 It stops if something that the text claims doesn't hold for the numbers. The owner is only needed for the links, and is
 taken from the address of the repository if it isn't given."""
-import argparse, html, json, os, re, statistics, subprocess
+import argparse, base64, html, json, math, os, re, statistics, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load = lambda name: json.load(open(f'{ROOT}/results/{name}'))
@@ -26,11 +26,12 @@ ARCHIVES = {
 QUIET_TOOLS = [ME, 'libdeflate, parallel', 'ripunzip', '7zz 26.06', 'unzip 6.0', ONE]
 BUSY_TOOLS = [ME, 'ripunzip', '7zz 26.06', 'p7zip 16.02', 'libarchive 3.6.0', 'Python 3.10 zipfile', 'unzip 6.0', 'BusyBox 1.30.1', ONE]
 DISK_TOOLS = [ME, 'ripunzip', '7zz 26.06', 'unzip 6.0']
-esc = html.escape
+esc = lambda t: html.escape(t).replace('&#x27;', '’').replace('1 thread', '1&nbsp;thread')
 med = lambda t: statistics.median(t) * 1000
 ms = lambda x: f'{x:,.0f} ms'
-times = lambda r: f'{r:.1f}x' if r < 9.95 else f'{r:.0f}x'
-span = lambda v: f'{times(min(v))[:-1]} to {times(max(v))[:-1]}'
+ratio_of = lambda r: f'{r:.1f}' if r < 9.95 else f'{r:.0f}'
+times = lambda r: ratio_of(r) + 'x'
+span = lambda v: f'{ratio_of(min(v))} to {ratio_of(max(v))}'
 
 
 def decoders():
@@ -43,8 +44,8 @@ def decoders():
     return speed, gains
 
 
-def table(data, tools, notes={}, names=ARCHIVES):
-    """An HTML table: archives down, programs across, each with its median and how many times as long as RattleZip it took."""
+def table(data, tools, label, notes={}, names=ARCHIVES):
+    """An HTML table: archives down, programs across, each with its median in ms and how many times as long as RattleZip it took."""
     head = ''.join(f'<th scope="col"{" class=me" if t == ME else ""}>{esc(LABEL[t])}</th>' for t in tools)
     rows = ''
     for n in names:
@@ -52,22 +53,44 @@ def table(data, tools, notes={}, names=ARCHIVES):
         base = med(data[n][ME]); cells = ''
         for t in tools:
             m = med(data[n][t]); note = notes.get((n, t), '')
-            cells += f'<td class=me>{ms(m)}</td>' if t == ME else f'<td>{ms(m)}{note} <span>{times(m / base)}</span></td>'
+            cells += f'<td class=me>{m:,.0f}</td>' if t == ME else f'<td>{m:,.0f}{note}<span>{ratio_of(m / base)}&times;</span></td>'
         rows += f'<tr><th scope="row">{esc(ARCHIVES[n][0])}<small>{esc(ARCHIVES[n][1])}</small></th>{cells}</tr>\n'
-    return f'<div class="scroll" tabindex="0" role="region" aria-label="Table of times"><table{" class=wide" if len(tools) > 7 else ""}><thead><tr><th scope="col">Archive</th>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>'
+    return f'<div class="scroll" tabindex="0" role="region" aria-labelledby="{label}"><table class="data" aria-labelledby="{label}"><thead><tr><th scope="col">Archive</th>{head}</tr></thead><tbody>\n{rows}</tbody></table></div>'
+
+
+def ruler(top, step, unit, every=1):
+    """A scale as on a drawing: blocks of half a step, and a figure under each step."""
+    marks = ''.join(f'<span style="left:{k * step / top * 100:.3f}%">{k * step:,}</span>' for k in range(0, round(top / step) + 1, every))
+    return f'<div class="ruler" aria-hidden="true"><i></i>{marks}<em>{unit}</em></div>'
 
 
 def race(data, name, tools, shown):
-    """The bars for one archive. Their lengths are times, so that they can be replayed as they were."""
+    """The bars for one archive, drawn to scale. Their lengths are times, so that they can be replayed as they were."""
     runs = {t: data[name][t] for t in tools}; most = max(med(v) for v in runs.values()); rows = ''
+    step = next(x for x in (10, 20, 50, 100, 200, 500, 1000, 2000) if most / x <= 8); top = math.ceil(most / step) * step
     for t in tools:
-        m = med(runs[t])
-        tip = f'{LABEL[t]}|median {ms(m)}|best {ms(min(runs[t]) * 1000)}, {len(runs[t])} runs|{"" if t == ME else times(m / med(runs[ME])) + " as long as RattleZip"}'
-        rows += (f'<tr{" class=me" if t == ME else ""}><th scope="row">{esc(LABEL[t])}</th><td><div class="lane" tabindex="0" data-tip="{esc(tip)}">'
-                 f'<i style="width:{max(m / most * 100, .3):.2f}%" data-ms="{m:.0f}"></i><b>{ms(m)}</b></div></td></tr>')
+        m = med(runs[t]); r = ratio_of(m / med(runs[ME])); size = ''
+        tip = f'{LABEL[t]}|median {ms(m)}|best {ms(min(runs[t]) * 1000)}, {len(runs[t])} runs|{"" if t == ME else r + " times as long as RattleZip"}'
+        if t == '7zz 26.06': size = f'<div class="dim{" short" if m / top < .33 else ""}" style="width:{m / top * 100:.2f}%"><span>{r} times as long as RattleZip</span></div>'
+        rows += (f'<tr{" class=me" if t == ME else ""}><th scope="row">{esc(LABEL[t])}</th><td><div class="lane"><div class="bar" tabindex="0" data-tip="{esc(tip)}">'
+                 f'<i style="width:{m / top * 100:.2f}%" data-ms="{m:.0f}"></i><b>{ms(m)}</b></div>{size}</div></td></tr>')
     a = ARCHIVES[name]
-    return (f'<table class="race" id="race-{name}"{"" if shown else " hidden"}><caption>{esc(a[0])}: {esc(a[1])}<small>{esc(a[3])}</small></caption>'
-            f'<tbody>{rows}</tbody></table>')
+    return (f'<div class="plot" id="race-{name}" style="--step:{step / top * 100:.3f}%" data-top="{top}"{"" if shown else " hidden"}><p class="what"><b>{esc(a[0])}.</b> {esc(a[2])}. {esc(a[1])}, {esc(a[3])}.</p>'
+            f'<table class="race" aria-label="Time to extract {esc(a[0])}"><tbody>{rows}</tbody></table>{ruler(top, step, "ms")}<div class="cursor" aria-hidden="true"></div></div>')
+
+
+def dots(speed, kinds):
+    """Fig. 2: each decoder's speed as a mark on a common scale."""
+    top, step, rows = 4500, 500, ''
+    assert max(s[ME] for s in speed.values()) < top
+    at = lambda v: f'{v / top * 100:.2f}%'
+    for n, k in kinds.items():
+        s = speed[n]; lib = s['libdeflate']; gain = f'+{(s[ME] / lib - 1) * 100:.0f}%'
+        tip = f'{k}|RattleZip {s[ME]:,} MB/s|libdeflate {lib:,}|ISA-L {s["isal"]:,}, zlib-ng {s["zlib-ng"]:,}, zlib-rs {s["zlib-rs"]:,}'
+        others = ''.join(f'<i class="tick" style="left:{at(s[t])}"></i>' for t in ('isal', 'zlib-ng', 'zlib-rs'))
+        rows += (f'<tr><th scope="row">{esc(k)}</th><td><div class="lane" tabindex="0" data-tip="{esc(tip)}">{others}<u style="left:{at(lib)};width:{at(s[ME] - lib)}"></u>'
+                 f'<i class="ring" style="left:{at(lib)}"></i><i class="box" style="left:{at(s[ME])}"></i><b style="left:{at(s[ME])}">{gain}</b></div></td></tr>')
+    return f'<div class="plot" style="--step:{step / top * 100:.3f}%"><table class="dots" aria-label="Speed of RattleZip\'s decoder against libdeflate"><tbody>{rows}</tbody></table>{ruler(top, step, "MB/s", 2)}</div>'
 
 
 def markdown(data, tools, head):
@@ -111,12 +134,9 @@ def main():
              'toolchain_zip6': 'Rust toolchain', 'mixed_zip6': 'Mixed', 'rattle_src_zip6': "Rattle's sources, zip -6",
              'rattle_src_7z9': "Rattle's sources, 7-Zip", 'many_small_zip64': 'Small files'}
     assert set(kinds) == set(speed)
-    most = max(s[ME] for s in speed.values()); pairs = full = ''; md = ['| Archive | RattleZip | libdeflate 1.27 | | ISA-L 2.30 | zlib-ng 2.3.3 | zlib-rs 0.5.5 |', '|---|--:|--:|--:|--:|--:|--:|']
+    full = ''; md = ['| Archive | RattleZip | libdeflate 1.27 | | ISA-L 2.30 | zlib-ng 2.3.3 | zlib-rs 0.5.5 |', '|---|--:|--:|--:|--:|--:|--:|']
     for n, k in kinds.items():
         s = speed[n]; gain = f'+{(s[ME] / s["libdeflate"] - 1) * 100:.0f}%'
-        bars = ''.join(f'<div class="lane{" me" if t == ME else ""}" tabindex="0" data-tip="{l}|{s[t]:,} MB/s|{esc(k)}"><i style="width:{s[t] / most * 100:.1f}%"></i><b>{s[t]:,}</b></div>'
-                       for t, l in ((ME, 'RattleZip'), ('libdeflate', 'libdeflate 1.27')))
-        pairs += f'<tr><th scope="row">{esc(k)}</th><td>{bars}</td><td class="gain">{gain}</td></tr>'
         others = [s[t] for t in ('isal', 'zlib-ng', 'zlib-rs')]
         full += f'<tr><th scope="row">{esc(k)}</th><td class=me>{s[ME]:,}</td><td>{s["libdeflate"]:,}</td>' + ''.join(f'<td>{v:,}</td>' for v in others) + '</tr>'
         md.append(f'| {k} | **{s[ME]:,}** | {s["libdeflate"]:,} | {gain} | ' + ' | '.join(f'{v:,}' for v in others) + ' |')
@@ -126,12 +146,15 @@ def main():
         'OWNER': owner, 'V7': span(ratio(quiet, '7zz 26.06', names=quiet)), 'V7ONE': span(ratio(quiet, '7zz 26.06', ONE, quiet)),
         'PICK': ''.join(f'<button type="button" aria-pressed="{str(i == 0).lower()}" data-race="{n}">{esc(a[0])}</button>' for i, (n, a) in enumerate(ARCHIVES.items())),
         'RACES': ''.join(race(quiet, n, QUIET_TOOLS[:-1], i == 0) for i, n in enumerate(ARCHIVES)),
-        'QUIET': table(quiet, QUIET_TOOLS), 'BUSY': table(busy, BUSY_TOOLS, dagger), 'DISK': table(disk, DISK_TOOLS),
+        'QUIET': table(quiet, QUIET_TOOLS, 'table1'), 'BUSY': table(busy, BUSY_TOOLS, 'table2', dagger), 'DISK': table(disk, DISK_TOOLS, 'table3'),
         'SLOWED': span(slowed), 'SLOWED7': span(seven_slowed), 'BUSY7': span(ratio(busy, '7zz 26.06')), 'SPREAD': f'{spread:.1f}',
         'BUSYNEXT': span([min(med(busy[n][t]) for t in BUSY_TOOLS[1:-1]) / med(busy[n][ME]) for n in ARCHIVES]),
-        'PAIRS': pairs, 'FULL': full, 'FASTER': f'{min(faster):.0f} to {max(faster):.0f}%', 'GAINS': f'{min(gains):.0f} to {max(gains):.0f}%',
+        'DOTS': dots(speed, kinds), 'FULL': full, 'FASTER': f'{min(faster):.0f} to {max(faster):.0f}%', 'GAINS': f'{min(gains):.0f} to {max(gains):.0f}%',
         'DISK7': span(ratio(disk, '7zz 26.06')), 'SLOW': f'{slow:.1f} s', 'DISKRUNS': str(len(disk['rattle_src_zip6'][ME])),
         'ARCHIVES': ''.join(f'<tr><th scope="row">{esc(a[0])}</th><td>{esc(a[1])}</td><td>{esc(a[2])}</td><td>{esc(a[3][0].upper() + a[3][1:])}</td></tr>' for a in ARCHIVES.values())}
+    # The fonts go into the page, so that it is one file and looks the same everywhere.
+    for f in os.listdir(f'{ROOT}/scripts/fonts'):
+        if f.endswith('.woff2'): values['FONT_' + f[:-6].replace('-', '_').upper()] = 'data:font/woff2;base64,' + base64.b64encode(open(f'{ROOT}/scripts/fonts/{f}', 'rb').read()).decode()
     page = open(f'{ROOT}/scripts/page.html').read()
     page = re.sub(r'\{\{(\w+)\}\}', lambda m: values[m[1]], page)
     os.makedirs(f'{ROOT}/docs', exist_ok=True)

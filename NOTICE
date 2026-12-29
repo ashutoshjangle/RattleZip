@@ -33,6 +33,10 @@ zlib (https://zlib.net)
 Zlib. (C) 1995-2026 Jean-loup Gailly and Mark Adler.
 - The decoder began from earlier crates of Anthropic's that carry its notice.
 
+Latin Modern 2.004 (https://www.gust.org.pl/projects/e-foundry/latin-modern)
+GUST Font License. Copyright 2003, 2009 B. Jackowski and J. M. Nowacki (on behalf of TeX users groups).
+- The fonts in scripts/fonts and in docs/index.html are parts of it, renamed. See third_party/fonts.
+
 These gave ideas, but no code:
 
 - rapidgzip (https://github.com/mxmlnkn/rapidgzip): the way to decode one stream on many threads.

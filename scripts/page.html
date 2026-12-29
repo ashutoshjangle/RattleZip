@@ -6,176 +6,276 @@
 <title>RattleZip benchmarks</title>
 <meta name="description" content="RattleZip extracts zip files on Linux. In our tests on a quiet 32-core machine it was {{V7}} times as fast as 7-Zip.">
 <meta property="og:title" content="RattleZip benchmarks">
-<meta property="og:description" content="A zip extractor for Linux, measured against eight other programs on seven archives.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2325365f'/%3E%3Cpath d='M12 3v26M20 5v26' stroke='%23ff9b2f' stroke-width='8' stroke-dasharray='4 4'/%3E%3C/svg%3E">
-<!-- Made by scripts/make_page.py from scripts/page.html and results/. Change those, not this file. -->
+<meta property="og:description" content="A zip extractor for Linux, measured against eight other programs.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23fff' stroke='%23000' stroke-width='2' d='M1 1h30v30H1z'/%3E%3Cpath d='M6 7h7v7H6z'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' d='M7 19h18v6H7z'/%3E%3C/svg%3E">
+<!-- Made by scripts/make_page.py from scripts/page.html, scripts/fonts and results/. Change those, not this file. -->
+<script>try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
 <style>
-:root{color-scheme:light dark;--ground:light-dark(#fff,#0f1627);--field:light-dark(#eef1f8,#151f36);--ink:light-dark(#1a2440,#e9edf7);--soft:light-dark(#55607d,#a7b2ce);
---line:light-dark(#dde2ee,#2a3654);--me:light-dark(#d86400,#ff9b2f);--other:light-dark(#8692b0,#6d7ca3);--link:light-dark(#1d4fb8,#9dbcff);
---denim:light-dark(#25365f,#1b2849);--seam:light-dark(#1b2849,#131d38);--on:#fff;--onsoft:#c3cde6;--onother:#8f9fc6;--thread:#ff9b2f;--brass:#dba94b;--brassdark:#94702a}
+/* Latin Modern, the current Computer Modern: GUST e-foundry, under the GUST Font License. Cut down and renamed. See third_party/fonts. */
+@font-face{font-family:"LM Roman Web";src:url({{FONT_LMROMAN8_REGULAR}}) format("woff2")}
+@font-face{font-family:"LM Roman Web";font-weight:700;src:url({{FONT_LMROMAN10_BOLD}}) format("woff2")}
+@font-face{font-family:"LM Title Web";font-weight:700;src:url({{FONT_LMROMAN12_BOLD}}) format("woff2")}
+@font-face{font-family:"LM Sans Web";src:url({{FONT_LMSANS8_REGULAR}}) format("woff2")}
+@font-face{font-family:"LM Sans Web";font-weight:700;src:url({{FONT_LMSANS10_BOLD}}) format("woff2")}
+@font-face{font-family:"LM Mono Web";src:url({{FONT_LMMONO10_REGULAR}}) format("woff2")}
+:root{color-scheme:light;--paper:#fff;--shade:#f4f4f4;--faint:#e8e8e8;--line:#b0b0b0;--grey:#565656;--ink:#000;
+--text:"LM Roman Web","Latin Modern Roman","CMU Serif",Cambria,Georgia,serif;--head:"LM Title Web",var(--text);--draw:"LM Sans Web","Latin Modern Sans","CMU Sans Serif",Arial,sans-serif;--code:"LM Mono Web",ui-monospace,Consolas,monospace;--gut:196px;--end:88px;--over:12px}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--paper:#000;--shade:#141414;--faint:#202020;--line:#626262;--grey:#a8a8a8;--ink:#f3f3f3}}
+:root[data-theme=dark]{color-scheme:dark;--paper:#000;--shade:#141414;--faint:#202020;--line:#626262;--grey:#a8a8a8;--ink:#f3f3f3}
 *{box-sizing:border-box;min-width:0}
-html{scroll-behavior:smooth}
-body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
-.wrap{max-width:1160px;margin-inline:auto;padding-inline:max(20px,4vw)}
-h1,h2,h3{line-height:1.1;letter-spacing:-.02em;text-wrap:balance;margin:0}
-h1{font-size:clamp(2.5rem,4.9vw,3.6rem);font-weight:800}
-h2{font-size:clamp(1.6rem,3vw,2.2rem);font-weight:750}
-p{margin:.8em 0;max-width:68ch}
-a{color:var(--link);text-underline-offset:.18em}
-:focus-visible{outline:3px solid var(--me);outline-offset:2px;border-radius:3px}
-section{padding-block:clamp(36px,5vw,68px)}
-section.field{background:var(--field)}
-small{font-size:.82rem}
+html{scroll-behavior:smooth;scroll-padding-top:80px}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.58 var(--text);overflow-x:clip}
+.wrap{max-width:1168px;margin-inline:auto;padding-inline:24px}
+h1,h2,h3{font-family:var(--head);font-weight:700;margin:0;text-wrap:balance}
+h1{font-size:clamp(2.35rem,6.2vw,4.9rem);line-height:1.04;letter-spacing:-.012em}
+h1 a{text-decoration:none}
+h2{font-size:1.72rem;line-height:1.14}
+h3{font-size:1.24rem;line-height:1.3;margin:1.9em 0 .4em}
+p{margin:0 0 1em;max-width:67ch}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.2em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:0}
 
-.hero{background:repeating-linear-gradient(118deg,rgb(255 255 255/.035) 0 1px,transparent 1px 5px),var(--denim);color:var(--on)}
-.hero a{color:var(--on)}
-.hero .grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(28px,5vw,72px);align-items:center;padding-top:clamp(32px,5vw,64px)}
-.brand{font-weight:700;font-size:1.1rem;margin:0 0 1.1rem;color:var(--thread)}
-h1 a{text-decoration:none;color:var(--thread)!important}
-.lead{font-size:1.16rem;line-height:1.5;color:var(--onsoft)}
-.lead strong{color:var(--on)}
-.go{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;margin-top:1.5rem}
-.button{background:var(--thread);color:#1a2440!important;font-weight:700;text-decoration:none;padding:.72em 1.25em;border-radius:8px}
-.button:hover{background:#ffb35f}
-.note{color:var(--onsoft);font-size:.9rem;line-height:1.55;max-width:1160px;margin:clamp(26px,3.6vw,44px) auto 0}
-.note b{color:var(--on)}
-.zip{display:block;width:100%;height:clamp(84px,10vw,120px);margin-top:clamp(14px,2vw,26px)}
+.top{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--ink);font:16px/1 var(--draw)}
+.top .wrap{display:flex;align-items:center;gap:26px;min-height:56px}
+.top .name{font:700 1.3rem/1 var(--head);text-decoration:none;margin-right:auto;padding-block:10px}
+.top nav{display:flex;gap:24px}
+.top nav a{text-decoration:none;padding-block:12px}
+.top nav a:hover{text-decoration:underline}
+.theme{display:flex;border:1px solid var(--ink)}
+.theme button{padding:10px 13px}
+.theme button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 
-.pick{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}
-.pick button,.replay{font:inherit;font-size:.88rem;color:var(--on);background:none;border:1px solid rgb(255 255 255/.28);border-radius:99px;padding:.42em .95em;cursor:pointer;min-height:36px}
-.pick button:hover,.replay:hover{border-color:var(--on)}
-.pick button[aria-pressed=true]{background:var(--on);color:#1a2440;border-color:var(--on);font-weight:650}
+.hero{border-bottom:1px solid var(--ink);padding-block:clamp(32px,3.6vw,48px) clamp(48px,5vw,68px)}
+.lead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:22px 64px;align-items:end;margin:clamp(20px,2vw,28px) 0 clamp(32px,3vw,40px)}
+.lead p{font-size:1.19rem;line-height:1.5;margin:0}
+.go{display:flex;flex-wrap:wrap;gap:14px 26px;align-items:center}
+.button{background:var(--ink);color:var(--paper);text-decoration:none;font:700 1rem/1 var(--draw);padding:1em 1.4em;border:1px solid var(--ink)}
+.button:hover{background:var(--paper);color:var(--ink)}
+/* A frame whose lines cross at the corners, as they do on a drawing board. */
+.sheet{position:relative;background:var(--paper)}
+.sheet::before,.sheet::after{content:"";position:absolute;pointer-events:none;border:0 solid var(--ink)}
+.sheet::before{inset:0 calc(var(--over)*-1);border-width:1px 0}
+.sheet::after{inset:calc(var(--over)*-1) 0;border-width:0 1px}
+.sheet figure{padding:26px 28px 20px}
+.block{margin:0;font:15.5px/1.42 var(--draw);display:grid;grid-template-columns:1.34fr 2.6fr 1.4fr 2.05fr 1.2fr;border-top:1px solid var(--ink)}
+.block div{padding:13px 16px 16px}
+.block div+div{border-left:1px solid var(--line)}
+.block div:first-child{font-weight:700;padding-left:28px}
+.block dt{color:var(--grey);margin-bottom:3px}
+.block div:first-child dt{color:var(--ink)}
+.block dd{margin:0}
+.bench{display:flex;gap:16px 24px;align-items:start;justify-content:space-between;margin-bottom:22px}
+
 figure{margin:0}
-.under{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;color:var(--onsoft);font-size:.88rem;margin-top:12px}
-.race,.pairs{width:100%;border-collapse:collapse}
-.race caption{text-align:left;font-weight:650;padding-bottom:10px}
-.race caption small{font-weight:400;color:var(--onsoft);margin-left:.7em;font-size:.88rem}
-.race th,.pairs th{text-align:left;font-weight:500;vertical-align:middle;padding:0 14px 0 0;line-height:1.25}
-.race th{width:11.2rem;color:var(--onsoft)}
-.race .me th{color:var(--on);font-weight:700}
-.race td,.pairs td{padding:0}
-.lane{display:flex;align-items:center;min-height:36px;padding-right:86px;border-left:1px solid rgb(255 255 255/.32);cursor:default}
-.lane i{flex:none;height:18px;min-width:3px;background:var(--onother);border-radius:0 4px 4px 0}
-.lane b{flex:none;margin-left:9px;font-weight:550;font-size:.94rem;font-variant-numeric:tabular-nums;white-space:nowrap}
-.me .lane i,.lane.me i{background:var(--thread)}
-.me .lane b{font-weight:750}
-.lane:hover i,.lane:focus-visible i{filter:brightness(1.14)}
+figcaption,.cap{font-size:1rem;line-height:1.5;max-width:76ch;margin:18px 0 0}
+.sheet figcaption{font:15.5px/1.4 var(--draw);max-width:none;margin:12px 0 0}
+.cap{margin:38px 0 14px}
+.pick{display:flex;flex-wrap:wrap;font:16px/1 var(--draw);padding-right:1px}
+.pick button{background:var(--paper);border:1px solid var(--ink);margin:0 -1px -1px 0;padding:12px 16px}
+.pick button:hover{background:var(--shade)}
+.pick button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.plot{position:relative;font:16.5px/1.25 var(--draw)}
+.plot .what{max-width:none;margin:0 0 16px}
+.race,.dots{width:100%;border-collapse:collapse}
+.race th,.dots th{width:var(--gut);text-align:left;font-weight:400;padding:0 14px 0 0}
+.race th{vertical-align:top;padding-top:11px}
+.race td,.dots td{padding:0 var(--end) 0 0}
+.lane{position:relative;border-left:1px solid var(--ink);padding-block:9px;background:repeating-linear-gradient(90deg,transparent 0 calc(var(--step) - 1px),var(--faint) calc(var(--step) - 1px) var(--step))}
+.bar{display:flex;align-items:center;height:25px;cursor:default}
+.bar i{flex:none;height:25px;min-width:3px;border:1px solid var(--ink);border-left:0;background:repeating-linear-gradient(-45deg,var(--ink) 0 1px,transparent 1px 7px),var(--paper)}
+.me .bar i{background:var(--ink)}
+.bar b{flex:none;margin-left:10px;font-weight:400;white-space:nowrap}
+.me th,.me .bar b{font-weight:700}
+.bar:hover i{outline:1px solid var(--ink)}
+/* A dimension line: extension lines at the ends, slanted ticks where they meet it, the size in the middle. */
+.dim{position:relative;height:28px;margin-top:3px;border-inline:1px solid var(--ink);border-left-color:transparent}
+.dim::before{content:"";position:absolute;inset:14px 0 auto;border-top:1px solid var(--ink)}
+.dim::after{--t:linear-gradient(to bottom right,transparent calc(50% - .8px),var(--ink) calc(50% - .8px) calc(50% + .8px),transparent calc(50% + .8px));content:"";position:absolute;inset:8px -7px auto;height:13px;background:var(--t) 0 0/13px 13px no-repeat,var(--t) 100% 0/13px 13px no-repeat}
+.dim span{position:absolute;z-index:1;left:50%;top:14px;transform:translate(-50%,-50%);background:var(--paper);padding-inline:10px;white-space:nowrap}
+.dim.short span{left:100%;transform:translate(15px,-50%);padding:0}
+.ruler{position:relative;height:44px;margin:0 var(--end) 0 var(--gut)}
+.ruler i{position:absolute;inset:0 0 auto;height:9px;border:1px solid var(--ink);background:repeating-linear-gradient(90deg,var(--ink) 0 calc(var(--step)/2),var(--paper) calc(var(--step)/2) var(--step))}
+.ruler span{position:absolute;top:16px;transform:translateX(-50%);white-space:nowrap}
+.ruler em{position:absolute;top:16px;right:calc(var(--end)*-1);font-style:normal}
+.cursor{position:absolute;top:36px;bottom:44px;left:var(--gut);right:var(--end);pointer-events:none;visibility:hidden}
+.cursor::before{content:"";position:absolute;inset:0 auto 0 0;border-left:1px solid var(--ink)}
+.replay{flex:none;border:1px solid var(--ink);font:16px/1 var(--draw);padding:12px 16px}
+.replay:hover{background:var(--ink);color:var(--paper)}
 
-.pairs{margin-top:14px}
-.pairs th{width:15.5rem;font-weight:600}
-.pairs tr+tr>*{padding-top:14px}
-.pairs .lane{min-height:20px;border-color:var(--line);padding-right:64px}
-.pairs .lane i{height:13px;background:var(--other)}
-.pairs .lane.me i{background:var(--me)}
-.pairs .lane b{font-size:.84rem;color:var(--soft)}
-.pairs .lane.me b{color:var(--ink);font-weight:700}
-.pairs .gain{width:4.6rem;text-align:right;font-weight:750;font-size:1.12rem;font-variant-numeric:tabular-nums}
-.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.9rem;color:var(--soft);margin-top:20px}
-.key span::before{content:"";display:inline-block;width:16px;height:11px;border-radius:0 3px 3px 0;background:var(--other);margin-right:8px}
-.key .me::before{background:var(--me)}
+.dots .lane{height:40px;padding:0}
+.dots .lane::before{content:"";position:absolute;inset:50% 0 auto;border-top:1px solid var(--faint)}
+.dots u{position:absolute;top:50%;height:2px;margin-top:-1px;background:var(--ink)}
+.box,.ring,.tick{position:absolute;top:50%;width:15px;height:15px;margin:-7.5px 0 0 -7.5px}
+.box{background:var(--ink)}
+.ring{border:2px solid var(--ink);border-radius:50%;background:var(--paper)}
+.tick{width:2px;margin-left:-1px;background:var(--grey)}
+.dots b{position:absolute;top:50%;transform:translate(16px,-50%)}
+.key{display:flex;flex-wrap:wrap;gap:8px 28px;font:16.5px/1.3 var(--draw);margin:26px 0 14px}
+.key span{display:flex;align-items:center;gap:9px}
+.key i{position:static;margin:0}
 
-.scroll{overflow-x:auto;margin-block:20px 10px}
-.scroll table{border-collapse:collapse;width:100%;font-size:.95rem;font-variant-numeric:tabular-nums}
-.scroll th,.scroll td{padding:10px 12px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
-.scroll thead th{font-weight:600;font-size:.88rem;color:var(--soft);vertical-align:bottom;white-space:normal;min-width:5.6rem;line-height:1.25}
-.scroll .wide :is(th,td){padding-inline:7px}
-.scroll .wide thead th{min-width:0}
-.scroll th:first-child,.scroll .left :is(td,th){text-align:left}
-.scroll .left td{white-space:normal}.scroll .left td:nth-child(3){min-width:15rem}
-.scroll tbody th{font-weight:650;position:sticky;left:0;background:var(--ground)}
-.field .scroll tbody th{background:var(--field)}
-.scroll tbody th small{display:block;font-weight:400;color:var(--soft)}
-.scroll td span{display:block;color:var(--soft);font-size:.82rem}
-.scroll td.me{font-weight:750}
-.scroll thead th.me{color:var(--ink)}
-.scroll td.me::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--me);margin-right:7px}
-.aside{color:var(--soft);font-size:.9rem;max-width:none}
-
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:clamp(28px,5vw,72px)}
-ul{margin:1rem 0 0;padding:0;list-style:none}
-li{padding:.75em 0;border-top:1px solid var(--line)}
-li b{font-weight:650}
-pre{overflow-x:auto;background:var(--denim);color:var(--on);padding:18px 20px;border-radius:10px;font:15px/1.65 ui-monospace,"SF Mono",Consolas,monospace;margin:1.1rem 0}
-summary{cursor:pointer;font-weight:600;margin-top:22px}
-footer{border-top:1px solid var(--line);color:var(--soft);font-size:.9rem;padding-block:26px 44px}
-#tip{position:fixed;z-index:9;left:0;top:0;pointer-events:none;background:#101a33;color:#dfe6f7;border:1px solid rgb(255 255 255/.22);border-radius:8px;padding:9px 12px;font-size:.86rem;line-height:1.45;max-width:260px}
-#tip div:nth-child(2){color:#fff;font-weight:700}
-@media(max-width:900px){.hero .grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:560px){
- .race tr,.race th,.race td,.race tbody{display:block;width:auto}.race th{padding-top:8px}.lane{min-height:30px}
- .pairs,.pairs tbody{display:block}.pairs tr{display:grid;grid-template-columns:minmax(0,1fr) auto}.pairs th{width:auto;grid-column:1}.pairs .gain{grid-column:2;grid-row:1}.pairs td:nth-child(2){grid-column:1/-1;padding-top:4px}
+.part{border-bottom:1px solid var(--ink)}
+.cols{display:grid;grid-template-columns:200px minmax(0,1fr)}
+.side,.main{padding-block:clamp(38px,5vw,64px)}
+.side h2{position:sticky;top:88px;padding-right:20px}
+.main{border-left:1px solid var(--line);padding-left:40px}
+.main>:first-child{margin-top:0}
+.main>:last-child{margin-bottom:0}
+.scroll{overflow-x:auto}
+.data{width:100%;border-collapse:collapse;font:16px/1.3 var(--draw);border-block:2px solid var(--ink)}
+.data th,.data td{text-align:right;padding:9px 8px;vertical-align:top;white-space:nowrap;font-weight:400}
+.data thead th{border-bottom:1px solid var(--ink);vertical-align:bottom;white-space:normal;line-height:1.2}
+.data :is(th,td):first-child,.words :is(th,td){text-align:left}
+.data :is(th,td):first-child{padding-left:0}
+.data tbody tr+tr>*{border-top:1px solid var(--faint)}
+.data small,.data td span{display:block;font-size:.9em;color:var(--grey)}
+.data .me{background:var(--shade);font-weight:700}
+.words td{white-space:normal}.words td:nth-child(2){white-space:nowrap}.words td:nth-child(3){min-width:14rem}
+details{margin-top:26px}
+summary{cursor:pointer;font:16.5px/1.3 var(--draw);width:fit-content;text-decoration:underline;text-underline-offset:.2em;text-decoration-thickness:1px}
+.drawing{display:block;width:100%;min-width:720px;height:auto;font:15.5px var(--draw);fill:var(--ink)}
+.drawing .thin{stroke:var(--ink);fill:none}
+.drawing .soft{fill:var(--grey);font-size:13.5px}
+.list{margin:0;padding:0;list-style:none}
+.list li{padding:.8em 0;border-top:1px solid var(--line);max-width:72ch}
+.list li:first-child{border-top:0;padding-top:0}
+pre{overflow-x:auto;border:1px solid var(--ink);padding:18px 20px;font:16.5px/1.65 var(--code);margin:0 0 1.2em}
+.list code,p code{font:1em var(--code)}
+footer{padding-block:30px 56px;font:16px/1.5 var(--draw);color:var(--grey)}
+#tip{position:fixed;z-index:9;left:0;top:0;pointer-events:none;background:var(--ink);color:var(--paper);padding:10px 13px;font:15.5px/1.4 var(--draw);max-width:280px}
+#tip div:nth-child(2){font-weight:700}
+@media(max-width:940px){.lead{grid-template-columns:minmax(0,1fr)}.block{display:block}.block div,.block div:first-child{display:grid;grid-template-columns:112px minmax(0,1fr);padding:10px 20px}.block div+div{border-left:0;border-top:1px solid var(--line)}.block dt{margin:0}.cols{display:block}.side{padding-bottom:0}.side h2{position:static}.main{border-left:0;padding-left:0;padding-top:20px}}
+@media(max-width:760px){.top nav{display:none}}
+@media(max-width:600px){
+ :root{--gut:0px;--end:78px;--over:9px}
+ body{font-size:17px}.wrap{padding-inline:20px}
+ .race :is(tbody,tr,th,td),.dots :is(tbody,tr,th,td){display:block;width:auto}.race th{padding-top:12px}.dots th{padding-top:10px}
+ .lane{padding-block:5px}.dots .lane{height:32px}
+ .dim{height:22px;margin-bottom:24px}.dim::before{top:11px}.dim::after{top:5px}.dim span,.dim.short span{left:0;top:25px;transform:none;padding:0;background:none}
+ .ruler span:nth-of-type(even){display:none}
+ .cursor{top:60px}.sheet figure{padding:18px 16px 16px}.block div,.block div:first-child{grid-template-columns:102px minmax(0,1fr);padding:10px 16px}.bench{display:block}.replay{margin-top:16px}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.replay{display:none}}
-@media print{.pick,.replay,.zip{display:none}}
+@media print{.top,.pick,.replay{display:none}}
 </style>
-<noscript><style>.race[hidden]{display:table!important;margin-top:20px}.pick,.replay{display:none!important}</style></noscript>
+<noscript><style>.plot[hidden]{display:block!important;margin-top:30px}.pick,.replay,.theme{display:none!important}</style></noscript>
 </head>
-<body>
-<header class="hero">
- <div class="wrap grid">
-  <div>
-   <p class="brand">RattleZip</p>
-   <h1>The fastest zip extractor<a href="#measured" aria-label="Footnote: what we measured, and when">*</a></h1>
-   <p class="lead">It was first on every archive that we tried: <strong>{{V7}} times as fast as 7-Zip</strong> on a quiet machine with 32 cores, and {{V7ONE}} times as fast on a single thread.</p>
-   <p class="go"><a class="button" href="https://github.com/{{OWNER}}/RattleZip">Get it on GitHub</a> <a href="#try">How to run it</a></p>
-  </div>
-  <figure aria-label="Time that each program takes to extract an archive">
-   <div class="pick" role="group" aria-label="Archive">{{PICK}}</div>
-   {{RACES}}
-   <div class="under"><span>Time to extract, so shorter is better. 25 December 2026.</span><button type="button" class="replay">Replay in real time</button></div>
-  </figure>
- </div>
- <p class="note wrap" id="measured"><b>*</b> Of the nine programs that we measured on <b>25 and 29 December 2026</b>, all on one machine: a 32-core AMD Threadripper PRO 5975WX with Linux 6.8. The others were 7-Zip 26.06, p7zip 16.02, unzip 6.0, libarchive 3.6.0, Python 3.10, BusyBox 1.30.1, ripunzip 2.0.3, and an extractor of our own that runs libdeflate 1.27 in parallel. We did not measure programs for Windows or macOS, such as WinRAR, WinZip and Bandizip, or less common parallel ones, such as pzip. RattleZip only extracts zip files; it can’t create them.</p>
- <svg class="zip" viewBox="0 0 1440 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6d58c"/><stop offset=".5" stop-color="#dba94b"/><stop offset="1" stop-color="#94702a"/></linearGradient></defs>
-  <path d="M790 60C930 60 1080 20 1440 4V116C1080 100 930 60 790 60Z" fill="var(--thread)"/>
-  <g fill="none" stroke="var(--seam)" stroke-width="30"><path d="M0 60H800"/><path d="M790 60C930 60 1080 14 1440-4"/><path d="M790 60C930 60 1080 106 1440 124"/></g>
-  <g fill="none" stroke="var(--thread)" stroke-width="2" stroke-dasharray="13 8" opacity=".85"><path d="M0 30H800C930 30 1040 4 1130-8"/><path d="M0 90H800C930 90 1040 116 1130 128"/></g>
-  <g fill="none" stroke="var(--brassdark)" stroke-width="13" stroke-dasharray="8 8"><path d="M0 57H800"/><path d="M8 66H800"/></g>
-  <g fill="none" stroke="var(--brass)" stroke-width="12" stroke-dasharray="8 8"><path d="M0 55H800"/><path d="M8 64H800"/><path d="M808 60C935 62 1080 26 1440 9"/><path d="M808 60C935 58 1080 94 1440 111"/></g>
-  <path d="M770 38Q762 60 770 82L818 92Q834 60 818 28Z" fill="url(#g)"/>
-  <path d="M780 52H812Q818 60 812 68H780Z" fill="var(--brassdark)"/>
-  <rect x="744" y="54" width="52" height="12" rx="6" fill="url(#g)"/>
-  <rect x="694" y="50" width="60" height="20" rx="8" fill="url(#g)"/><rect x="702" y="56" width="26" height="8" rx="4" fill="var(--seam)"/>
- </svg>
-</header>
-
+<body id="start">
+<header class="top"><div class="wrap">
+ <a class="name" href="#start">RattleZip</a>
+ <nav aria-label="Sections"><a href="#results">Results</a><a href="#decoder">Decoder</a><a href="#how">How it works</a><a href="#method">How we measured</a><a href="#use">Try it</a></nav>
+ <div class="theme" role="group" aria-label="Theme"><button type="button" data-set="light">Light</button><button type="button" data-set="dark">Dark</button></div>
+</div></header>
 <main>
-<section><div class="wrap">
- <h2>All seven archives, on a quiet machine</h2>
- <p>Time to extract each archive to memory, from the start of the program to its end. The small figure is how many times as long as RattleZip a program took. The last column is RattleZip held to one thread.</p>
- {{QUIET}}
- <p class="aside">25 December 2026. Medians of 11 runs, or 3 for programs that take over a second. “libdeflate, in parallel” is an extractor that we wrote for this comparison.</p>
+<section class="hero"><div class="wrap">
+ <h1>The fastest zip extractor<a href="#measured" aria-label="Footnote: what we measured, and when">*</a></h1>
+ <div class="lead">
+  <p>RattleZip was first on every archive that we tried. On a quiet machine with 32 cores it was <b>{{V7}} times as fast as 7-Zip</b>, and on a single thread {{V7ONE}} times. With half of the machine busy it was still {{BUSY7}} times as fast. Its decoder alone is {{FASTER}} faster than libdeflate.</p>
+  <p class="go"><a class="button" href="https://github.com/{{OWNER}}/RattleZip">Get it on GitHub</a><a href="#use">How to run it</a></p>
+ </div>
+ <div class="sheet">
+  <figure aria-label="Time that each program takes to extract an archive">
+   <div class="bench"><div class="pick" role="group" aria-label="Archive">{{PICK}}</div><button type="button" class="replay">Replay in real time</button></div>
+   {{RACES}}
+   <figcaption>Drawn to scale, RattleZip solid, the others hatched. Quiet machine, 25 December 2026, medians of 11 runs (3 if over a second).</figcaption>
+  </figure>
+  <dl class="block" id="measured">
+   <div><dt>* Measured</dt><dd>25 and 29 December&nbsp;2026</dd></div>
+   <div><dt>Programs</dt><dd>Nine: RattleZip, 7-Zip 26.06, p7zip 16.02, unzip 6.0, libarchive 3.6.0, Python 3.10, BusyBox 1.30.1, ripunzip 2.0.3, and an extractor of our own that runs libdeflate 1.27 in parallel</dd></div>
+   <div><dt>Machine</dt><dd>One: AMD Threadripper PRO 5975WX with 32 cores, Linux 6.8</dd></div>
+   <div><dt>Not measured</dt><dd>Programs for Windows or macOS, such as WinRAR, WinZip and Bandizip, and less common parallel ones, such as pzip</dd></div>
+   <div><dt>Scope</dt><dd>Extracting only. RattleZip can’t create zip files.</dd></div>
+  </dl>
+ </div>
 </div></section>
 
-<section class="field"><div class="wrap">
- <h2>More programs, on a busy machine</h2>
- <p>On 29 December we added four programs that many people already have. By then another job kept half of the machine’s threads busy, so these times can’t be set against the ones above. RattleZip lost the most: it took {{SLOWED}} times as long as on the quiet machine, and 7-Zip {{SLOWED7}} times as long. It was still first on every archive and <b>{{BUSY7}} times as fast as 7-Zip</b>. The next best program took {{BUSYNEXT}} times as long as RattleZip.</p>
- {{BUSY}}
- <p class="aside">29 December 2026. Medians of 7 runs, or 3 for programs that take over a second. Runs of the same program differed by up to {{SPREAD}} times, so small differences mean nothing. But RattleZip’s slowest run was faster than the fastest run of any other program, on every archive, here and on the quiet machine. libarchive is the library behind <code>bsdtar</code>. &dagger; BusyBox extracted every file, but then ended with an error, as it does with more than 65,535 entries.</p>
+<section class="part" id="results"><div class="wrap cols">
+ <div class="side"><h2>Results</h2></div>
+ <div class="main">
+  <p>Each program extracted each archive into a new folder in memory. RattleZip was first every time, and its slowest run was still faster than the fastest run of any other program.</p>
+  <p class="cap" id="table1"><b>Quiet machine, 25 December 2026.</b> Milliseconds from the start of a program to its end, and below them how many times as long as RattleZip that is. The last column is RattleZip held to one thread.</p>
+  {{QUIET}}
+  <h3>More programs, on a busy machine</h3>
+  <p>On 29 December we added four programs that many people already have. By then another job kept half of the machine’s threads busy, which slowed RattleZip the most: it took {{SLOWED}} times as long as on the quiet machine, and 7-Zip {{SLOWED7}} times. It was still {{BUSY7}} times as fast as 7-Zip, and the next best program took {{BUSYNEXT}} times as long.</p>
+  <p class="cap" id="table2"><b>Busy machine, 29 December 2026.</b> Medians of 7 runs, or 3 for programs that take over a second. Runs of the same program differed by up to {{SPREAD}} times, so small differences mean nothing.</p>
+  {{BUSY}}
+  <p class="cap" style="margin-top:14px">libarchive is the library behind <code>bsdtar</code>. &dagger; BusyBox extracted every file, but then ended with an error, as it does with more than 65,535 entries.</p>
+  <h3>To a hard disk</h3>
+  <p>On an ext4 file system RattleZip was {{DISK7}} times as fast as 7-Zip. A program is done here once Linux has taken the data, which can be before the disk has it all.</p>
+  <p class="cap" id="table3"><b>Hard disk, 25 December 2026.</b> Medians of 5 runs, or 2 for programs that take over a second. For Rattle’s sources RattleZip and ripunzip had {{DISKRUNS}} runs. One of RattleZip’s took {{SLOW}} instead of 0.2 s; we don’t know why.</p>
+  {{DISK}}
+ </div>
 </div></section>
 
-<section><div class="wrap">
- <h2>The decompressor alone, on one thread</h2>
- <p>With the number of cores out of the way: each library decompresses the same data in memory, on one thread. RattleZip’s decoder was <b>{{FASTER}} faster than libdeflate</b>, which was the fastest of the others on every archive. It was also faster on each of the 24 files in the two Silesia archives, by {{GAINS}}.</p>
- <div class="key"><span class="me">RattleZip</span><span>libdeflate 1.27</span></div>
- <table class="pairs"><tbody>{{PAIRS}}</tbody></table>
- <p class="aside">MB of output for each second, so longer is better. 25 December 2026, best of several runs on one core.</p>
- <details><summary>All five decoders, in MB/s</summary>
- <div class="scroll" tabindex="0" role="region" aria-label="Table of decoder speeds"><table><thead><tr><th scope="col">Archive</th><th scope="col" class="me">RattleZip</th><th scope="col">libdeflate 1.27</th><th scope="col">ISA-L 2.30</th><th scope="col">zlib-ng 2.3.3</th><th scope="col">zlib-rs 0.5.5</th></tr></thead><tbody>{{FULL}}</tbody></table></div></details>
+<section class="part" id="decoder"><div class="wrap cols">
+ <div class="side"><h2>The decoder alone</h2></div>
+ <div class="main">
+  <p>This leaves the number of cores out of it: each library decompresses the same data in memory, on one thread. RattleZip’s decoder was <b>{{FASTER}} faster than libdeflate</b>, which was the fastest of the others on every archive. It was also faster on each of the 24 files in the two Silesia archives, by {{GAINS}}.</p>
+  <figure>
+   <div class="key"><span><i class="box"></i>RattleZip</span><span><i class="ring"></i>libdeflate 1.27</span><span><i class="tick"></i>ISA-L 2.30, zlib-ng 2.3.3 and zlib-rs 0.5.5</span></div>
+   {{DOTS}}
+   <figcaption><b>Output of each decoder in MB/s,</b> so further right is better. 25 December 2026, best of several runs on one core.</figcaption>
+  </figure>
+  <details><summary>All five decoders in numbers</summary>
+   <p class="cap" id="table4"><b>MB/s of output</b> on one thread, 25 December 2026.</p>
+   <div class="scroll" tabindex="0" role="region" aria-labelledby="table4"><table class="data" aria-labelledby="table4"><thead><tr><th scope="col">Archive</th><th scope="col" class="me">RattleZip</th><th scope="col">libdeflate 1.27</th><th scope="col">ISA-L 2.30</th><th scope="col">zlib-ng 2.3.3</th><th scope="col">zlib-rs 0.5.5</th></tr></thead><tbody>{{FULL}}</tbody></table></div>
+  </details>
+ </div>
 </div></section>
 
-<section class="field"><div class="wrap">
- <h2>To a hard disk</h2>
- <p>On an ext4 file system RattleZip was {{DISK7}} times as fast as 7-Zip. A program is done here once Linux has taken the data, which can be before the disk has it all.</p>
- {{DISK}}
- <p class="aside">25 December 2026. Medians of 5 runs, or 2 for programs that take over a second. For Rattle’s sources RattleZip and ripunzip had {{DISKRUNS}} runs. One of RattleZip’s took {{SLOW}} instead of 0.2 s; we don’t know why.</p>
+<section class="part" id="how"><div class="wrap cols">
+ <div class="side"><h2>How it works</h2></div>
+ <div class="main">
+  <h3 style="margin-top:0">One file on many threads</h3>
+  <p>In a compressed file, every part refers back to the bytes before it. That is why the other programs here give each file to a single thread. RattleZip’s threads start in the middle, find where a block begins, and decode with marks for the bytes they can’t know yet, as <a href="https://github.com/mxmlnkn/rapidgzip">rapidgzip</a> does. That shows where each piece starts and ends, and what its last 32 KB are. Then every piece is decoded again, for good.</p>
+  <figure>
+   <div class="scroll" tabindex="0" role="region" aria-label="Drawing of how one file is decoded on four threads">
+   <svg class="drawing" viewBox="0 0 864 504" role="img" aria-label="A compressed file is cut in four. Thread one decodes from the start. Threads two to four each look for the next block after their cut and decode from there with marks. The last 32 KB of each piece are handed to the next one, and pieces two to four are decoded again. Together the pieces give the extracted file.">
+    <defs>
+     <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="var(--faint)"/></pattern>
+     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M.5 0V7" stroke="var(--ink)"/></pattern>
+     <g id="win"><path d="M0 0h18v18H0z" fill="var(--paper)" stroke="var(--ink)"/><path d="M0 0 18 18M18 0 0 18" stroke="var(--ink)" fill="none"/></g>
+     <path id="gem" d="M0-9 9 0 0 9-9 0z" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.6"/>
+     <path id="cut" d="M-6-11H6L0 0z"/>
+    </defs>
+    <path fill="url(#grid)" d="M168 0h672v504H168z"/>
+    <text x="0" y="77">Compressed file</text>
+    <text x="0" y="146">First pass</text><text class="soft"><tspan x="0" y="166">Each thread finds</tspan><tspan x="0" y="183">a block and decodes</tspan><tspan x="0" y="200">with marks for what</tspan><tspan x="0" y="217">it can’t know</tspan></text>
+    <text x="0" y="302">Second pass</text><text class="soft"><tspan x="0" y="322">With the 32 KB before</tspan><tspan x="0" y="339">it known, each piece</tspan><tspan x="0" y="356">is decoded for good</tspan></text>
+    <text x="0" y="485">Extracted file</text>
+    <g text-anchor="middle"><text x="168" y="30" text-anchor="start">Thread 1</text><text x="336" y="30">Thread 2</text><text x="504" y="30">Thread 3</text><text x="672" y="30">Thread 4</text></g>
+    <use href="#cut" x="168" y="54"/><use href="#cut" x="336" y="54"/><use href="#cut" x="504" y="54"/><use href="#cut" x="672" y="54"/>
+    <path d="M168 60h672v24H168z" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.6"/>
+    <path class="thin" d="M216 60v24M264 60v24M324 60v24M360 60v24M408 60v24M456 60v24M528 60v24M564 60v24M612 60v24M696 60v24M744 60v24M792 60v24"/>
+    <path class="thin" stroke-dasharray="14 4 3 4" d="M336 84v87M504 84v117M672 84v147"/>
+    <path d="M168 132h192v18H168z"/>
+    <g fill="url(#hatch)" stroke="var(--ink)"><path d="M360 162h168v18H360zM528 192h168v18H528zM696 222h144v18H696z"/></g>
+    <path class="thin" d="M336 171h15M504 201h15M672 231h15"/>
+    <path d="M360 288h168v18H360zM528 330h168v18H528zM696 372h144v18H696z"/>
+    <path class="thin" d="M351 150v128M519 180v140M687 210v152"/><path d="M519 288v18M687 330v18" stroke="var(--paper)"/><path d="M345 276h12l-6 12zM513 318h12l-6 12zM681 360h12l-6 12z"/>
+    <use href="#win" x="342" y="132"/><use href="#win" x="510" y="162"/><use href="#win" x="678" y="192"/>
+    <use href="#gem" x="360" y="171"/><use href="#gem" x="528" y="201"/><use href="#gem" x="696" y="231"/>
+    <use href="#win" x="342" y="288"/><use href="#win" x="510" y="330"/><use href="#win" x="678" y="372"/>
+    <path class="thin" stroke-dasharray="3 4" d="M168 150v318M360 306v162M528 348v120M696 390v78M840 390v78"/>
+    <path d="M168 468h672v24H168z"/><path d="M360 468v24M528 468v24M696 468v24" stroke="var(--paper)" stroke-width="2"/>
+   </svg></div>
+   <figcaption><b>One file on four threads.</b> Solid pieces are final output. Hatched ones are thrown away: they only show where the next piece starts (diamond) and what its predecessor ends with (crossed square, 32 KB).</figcaption>
+  </figure>
+  <h3>A decoder with few branches</h3>
+  <p>One table entry gives one or two bytes, or a whole short match, and the code is the same for each, so the processor has less to guess. How wide matches are copied is chosen for each block.</p>
+  <h3>Cheap files</h3>
+  <p>Small files are made in batches. Every thread has its own table of open files, which nearly doubled how fast they are created.</p>
+ </div>
 </div></section>
 
-<section><div class="wrap cols">
- <div>
-  <h2>How we measured</h2>
-  <ul>
+<section class="part" id="method"><div class="wrap cols">
+ <div class="side"><h2>How we measured</h2></div>
+ <div class="main">
+  <ul class="list">
    <li><b>Machine.</b> AMD Ryzen Threadripper PRO 5975WX (Zen 3, 32 cores, 64 threads), 128 GB of memory, Ubuntu 22.04.</li>
    <li><b>Runs.</b> The archives were in memory already. The programs took turns, and each run went into a new folder, also in memory except in the test with the disk.</li>
    <li><b>Same result.</b> We compared what every program extracted with what 7-Zip did, and the contents were the same. Only links differ: Python and ripunzip write them as small files.</li>
@@ -183,10 +283,15 @@ footer{border-top:1px solid var(--line);color:var(--soft);font-size:.9rem;paddin
    <li><b>ISA-L</b> is version 2.30 from 2020, since newer ones need an assembler that we didn’t have.</li>
    <li><b>All of it is public:</b> the <a href="https://github.com/{{OWNER}}/RattleZip/tree/main/results">raw numbers</a> and the <a href="https://github.com/{{OWNER}}/RattleZip/tree/main/scripts">scripts</a> that make the archives, run the programs and write this page.</li>
   </ul>
+  <h3 id="table5">The archives</h3>
+  <div class="scroll" tabindex="0" role="region" aria-labelledby="table5"><table class="data words" aria-labelledby="table5"><thead><tr><th scope="col">Archive</th><th scope="col">Size</th><th scope="col">What it is</th><th scope="col">How it was made</th></tr></thead><tbody>{{ARCHIVES}}</tbody></table></div>
  </div>
- <div>
-  <h2>What to keep in mind</h2>
-  <ul>
+</div></section>
+
+<section class="part" id="limits"><div class="wrap cols">
+ <div class="side"><h2>What to keep in mind</h2></div>
+ <div class="main">
+  <ul class="list">
    <li><b>It is one machine,</b> and RattleZip was tuned on it. With fewer cores, or with other work on them, its lead over programs that use one thread is smaller.</li>
    <li><b>It runs on x86-64 Linux</b> with AVX2 only.</li>
    <li><b>It extracts stored and deflated entries,</b> which is what nearly all zip files have. It reports encrypted ones and other methods as errors, and extracts the rest.</li>
@@ -195,49 +300,42 @@ footer{border-top:1px solid var(--line);color:var(--soft);font-size:.9rem;paddin
  </div>
 </div></section>
 
-<section class="field"><div class="wrap">
- <h2>The archives</h2>
- <div class="scroll" tabindex="0" role="region" aria-label="Table of archives"><table class="left"><thead><tr><th scope="col">Archive</th><th scope="col">Size</th><th scope="col">What it is</th><th scope="col">How it was made</th></tr></thead><tbody>{{ARCHIVES}}</tbody></table></div>
-</div></section>
-
-<section id="try"><div class="wrap cols">
- <div>
-  <h2>Try it</h2>
-  <pre><code>git clone https://github.com/{{OWNER}}/RattleZip
+<section class="part" id="use"><div class="wrap cols">
+ <div class="side"><h2>Try it</h2></div>
+ <div class="main">
+<pre tabindex="0" aria-label="Commands"><code>git clone https://github.com/{{OWNER}}/RattleZip
 RattleZip/bin/rattlezip x ARCHIVE.zip -o FOLDER</code></pre>
   <p>The program in <code>bin</code> is ready to run and needs no libraries. The <a href="https://github.com/{{OWNER}}/RattleZip#building">README</a> says how to build it from source.</p>
  </div>
- <div>
-  <h2>Where the speed comes from</h2>
-  <ul>
-   <li><b>One file on many cores.</b> Threads start in the middle of the compressed data and leave marks for what they can’t know yet, as <a href="https://github.com/mxmlnkn/rapidgzip">rapidgzip</a> does.</li>
-   <li><b>A decoder with few branches.</b> One table entry gives one or two bytes, or a whole match, and the code is the same for each.</li>
-   <li><b>Cheap files.</b> Every thread has its own table of open files, which nearly doubled how fast small ones are made.</li>
-  </ul>
- </div>
 </div></section>
 </main>
-
 <footer><div class="wrap">RattleZip is under the Apache License 2.0. Its decoder began as the zlib example of <a href="https://github.com/anthropics/rattle">Rattle</a> by Anthropic, which follows libdeflate and fdeflate. <a href="https://github.com/{{OWNER}}/RattleZip/blob/main/NOTICE">All credits</a>.</div></footer>
 <div id="tip" role="status" hidden></div>
 <script>
 {
- const all = s => [...document.querySelectorAll(s)], tip = document.getElementById('tip');
+ const all = s => [...document.querySelectorAll(s)], root = document.documentElement, tip = document.getElementById('tip'), night = matchMedia('(prefers-color-scheme: dark)');
+ const themes = () => { const now = root.dataset.theme || (night.matches ? 'dark' : 'light'); for (const b of all('.theme button')) b.setAttribute('aria-pressed', b.dataset.set === now); };
+ for (const b of all('.theme button')) b.onclick = () => { root.dataset.theme = b.dataset.set; try { localStorage.setItem('theme', b.dataset.set); } catch {} themes(); };
+ night.addEventListener('change', themes); themes();
+
  let timer;
- const settle = () => { clearTimeout(timer); for (const e of all('.race i, .race b')) { e.style.transition = ''; e.style.transform = ''; e.style.opacity = ''; } };
+ const settle = () => { clearTimeout(timer); for (const e of all('.race i, .race b, .cursor')) e.removeAttribute('data-moving'), e.style.transition = e.style.transform = e.style.opacity = e.style.visibility = ''; };
  for (const b of all('.pick button')) b.onclick = () => {
   settle();
   for (const o of all('.pick button')) { const on = o === b; o.setAttribute('aria-pressed', on); document.getElementById('race-' + o.dataset.race).hidden = !on; }
  };
- // Each bar grows for as long as its program ran.
+ // Each bar grows for as long as its program ran, and the line across them keeps the time.
  document.querySelector('.replay').onclick = () => {
   settle();
-  const bars = all('.race:not([hidden]) i');
+  const plot = document.querySelector('.plot[id]:not([hidden])'), bars = [...plot.querySelectorAll('.race i')], line = plot.querySelector('.cursor'), top = +plot.dataset.top, last = Math.max(...bars.map(i => +i.dataset.ms));
   for (const i of bars) { i.style.transformOrigin = 'left'; i.style.transform = 'scaleX(0)'; i.nextSibling.style.opacity = 0; }
-  bars[0].offsetWidth;
+  line.style.transform = 'none'; line.style.visibility = 'visible';
+  plot.offsetWidth;
   for (const i of bars) { const t = i.dataset.ms; i.style.transition = `transform ${t}ms linear`; i.style.transform = 'none'; i.nextSibling.style.transition = `opacity 60ms ${t}ms`; i.nextSibling.style.opacity = 1; }
-  timer = setTimeout(settle, Math.max(...bars.map(i => +i.dataset.ms)) + 300);
+  line.style.transition = `transform ${last}ms linear`; line.style.transform = `translateX(${last / top * 100}%)`;
+  timer = setTimeout(settle, last + 300);
  };
+
  const show = (e, x, y) => {
   tip.replaceChildren(...e.dataset.tip.split('|').filter(Boolean).map(t => { const d = document.createElement('div'); d.textContent = t; return d; }));
   tip.hidden = false;

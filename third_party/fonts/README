@@ -1,0 +1,4 @@
+The fonts in scripts/fonts and in docs/index.html are Latin Modern 2.004 (https://www.gust.org.pl/projects/e-foundry/latin-modern),
+Copyright 2003--2009 by B. Jackowski and J. M. Nowacki (on behalf of TeX users groups), based on Computer Modern by Donald E. Knuth.
+They are under the GUST Font License (GFL), beside this file. They were changed: only the letters that the page needs are left, they
+are in the WOFF2 format, and they have names of their own (RattleZipWeb-...).
