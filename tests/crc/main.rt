@@ -1,0 +1,96 @@
+//! Tests crc.rt of the program against a CRC that goes bit by bit, with data that ends right before a missing page, and
+//! measures its speed. Run it with run_crc_test.sh, which puts crc.rt and guard.rt beside this file.
+
+mod crc;
+mod guard;
+use crate::crc::Crc;
+use std::time::Instant;
+
+fn slow(crc: u32, data: &[u8]) -> u32 {
+    let mut c = !crc;
+    for &b in data {
+        c ^= b as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 };
+            k += 1;
+        }
+    }
+    !c
+}
+
+fn main() -> u8 {
+    let clock = Instant::now();
+    let crc = Crc::new();
+    let made = clock.elapsed().as_nanos() as u64;
+    let mut data: Vec<u8> = Vec::new();
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    while data.len() < 1 << 21 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.extend_from_slice(&x.to_le_bytes());
+    }
+    println!("tables made in {} ns; check value {:08x} (cbf43926 is right)", made, crc.update(0, b"123456789"));
+    let mut bad = 0;
+    let mut n = 0;
+    while n < 3000 {
+        let at = (n * 7) % 65;
+        let s = &data[at..at + n];
+        let want = slow(0x1234_5678, s);
+        if crc.update(0x1234_5678, s) != want {
+            bad += 1;
+        }
+        let cut = if n == 0 { 0 } else { (n * 31 + 17) % n };
+        if crc.update(crc.update(0x1234_5678, &s[..cut]), &s[cut..]) != want {
+            bad += 1;
+        }
+        let (a, b) = (crc.update(0, &s[..cut]), crc.update(0, &s[cut..]));
+        if crc.combine(a, b, (n - cut) as u64) != slow(0, s) {
+            bad += 1;
+        }
+        n += 1;
+    }
+    for &n in &[4096usize, 65535, 65536, 100_003, 1 << 20, (1 << 21) - 77] {
+        if crc.update(0, &data[3..n]) != slow(0, &data[3..n]) {
+            bad += 1;
+        }
+    }
+    // Flush against a page that is not there, on either side.
+    let mut memory = guard::Guarded::new(1 << 20);
+    let mut n = 0;
+    while n < 40_000 {
+        let place = memory.last(n);
+        place.copy_from_slice(&data[..n]);
+        let a = crc.update(7, place);
+        let place = memory.first(n);
+        place.copy_from_slice(&data[..n]);
+        if a != slow(7, &data[..n]) || crc.update(7, place) != a {
+            bad += 1;
+        }
+        n += if n < 2000 { 1 } else { 331 };
+    }
+    println!("{} wrong", bad);
+    for &n in &[64usize, 128, 256, 512, 1024, 2300, 4096, 16384, 65536, 160_000, 1 << 20] {
+        let repeats = (1 << 27) / n;
+        let mut best = u64::MAX;
+        let mut t = 0;
+        let mut c = 0;
+        while t < 5 {
+            let clock = Instant::now();
+            let mut k = 0;
+            while k < repeats {
+                c = crc.update(c, &data[k & 31..(k & 31) + n]);
+                k += 1;
+            }
+            let took = clock.elapsed().as_nanos() as u64;
+            if took < best {
+                best = took;
+            }
+            t += 1;
+        }
+        let rate = (n * repeats) as u64 * 100 / best;
+        println!("{:>8} bytes: {:>3}.{:02} GB/s, {:>6} ns each  ({:08x})", n, rate / 100, rate % 100, best / repeats as u64, c);
+    }
+    if bad != 0 { 1 } else { 0 }
+}

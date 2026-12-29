@@ -1,0 +1,517 @@
+// Began close to fdeflate, by the image-rs Developers (MIT or Apache-2.0). See NOTICE.
+// Modified by Anthropic, 2026-12-14
+// Modified for RattleZip: the tables are filled from sorted rows of symbols, in fewer passes with fewer wrong guesses.
+
+//! The tables of a block's two codes. An entry of the first may be two literals, or a whole match.
+
+use core::operations::transmute;
+use core::slice::{chunk_at_mut, copy_chunk_at, from_raw_parts_mut};
+
+use crate::bits::Bits;
+use crate::code::{Code, ROOM, ROW, WORDS};
+use crate::stream::MOST;
+use crate::table::{NUMBER, Step, Table};
+
+static LENGTH_BASES: [u16; 32] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258, 0, 0, 0,
+];
+static LENGTH_EXTRAS: [u8; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0, 0, 0, 0,
+];
+static DISTANCE_BASES: [u16; 32] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 0, 0,
+];
+static DISTANCE_EXTRAS: [u8; 32] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13, 0, 0,
+];
+
+/// The longest match that may be one step.
+const SHORT: usize = 64;
+
+/// Where the marker mode copies from after literals, to no effect: this far back is clear of the last stores.
+pub const AWAY: usize = 128;
+
+/// A step as a number, so that it is written at once: `low`, `base`, `before`, `ahead`, `count` and `run`, the lowest
+/// bits first. Literals have a distance of -2 or -1, which tells them from a match: `before` takes the last bit of the
+/// input that is at hand, and `low` whether it counts.
+const LITERAL: u64 = 0xfffe << 16 | 63 << 32;
+const ONE: u64 = LITERAL | 1 << 40 | 1 << 48;
+const TWO: u64 = LITERAL | 2 << 40 | 2 << 48;
+
+#[inline(always)]
+fn step(word: u64) -> Step
+{
+    // Any bits are a step.
+    unsafe { transmute(word) }
+}
+
+/// The step of a literal.
+#[inline(always)]
+pub fn literal(symbol: usize) -> Step
+{
+    step(ONE + symbol as u64)
+}
+
+/// The step of a number for each symbol, whose `before` is still 0.
+const fn templates(bases: &[u16; 32], extras: &[u8; 32]) -> [u64; 32]
+{
+    let mut all = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        all[i] = (1u64 << extras[i]) - 1 | (bases[i] as u64) << 16 | (i as u64) << 48;
+        i += 1;
+    }
+    all
+}
+
+/// For each length of a match up to `SHORT`, the first distance symbol whose base is no less.
+const fn nearest() -> [u8; SHORT + 8]
+{
+    let mut all = [0; SHORT + 8];
+    let mut i = 0;
+    while i <= SHORT {
+        let mut symbol = 0;
+        while (DISTANCE_BASES[symbol] as usize) < i {
+            symbol += 1;
+        }
+        all[i] = symbol as u8;
+        i += 1;
+    }
+    all
+}
+
+static LENGTH_STEPS: [u64; 32] = templates(&LENGTH_BASES, &LENGTH_EXTRAS);
+static DISTANCE_STEPS: [u64; 32] = templates(&DISTANCE_BASES, &DISTANCE_EXTRAS);
+
+/// What the filling of tables looks up and notes. It is one struct, so that one register leads to all of it.
+#[derive(Drop)]
+pub struct Work {
+    lengths: [u64; 32],
+    distances: [u64; 32],
+    length_extras: [u8; 32],
+    distance_extras: [u8; 32],
+    nearest: [u8; SHORT + 8],
+    /// The short lengths, by how many bits spell them: those bits, and the length above them. There are fewer than
+    /// `SHORT` in all, so that a row for each number of bits has room for them.
+    runs: [u32; 16 * SHORT],
+    run_ends: [u16; 16],
+}
+
+impl Work {
+    pub fn new() -> Work
+    {
+        Work {
+            lengths: LENGTH_STEPS,
+            distances: DISTANCE_STEPS,
+            length_extras: LENGTH_EXTRAS,
+            distance_extras: DISTANCE_EXTRAS,
+            nearest: nearest(),
+            runs: [0; 16 * SHORT],
+            run_ends: [0; 16],
+        }
+    }
+}
+
+/// The words of the codes at hand: of literals and lengths, and of distances.
+#[derive(Drop)]
+pub struct Words {
+    pub main: &'static mut [u16; WORDS],
+    pub back: &'static mut [u16; WORDS],
+}
+
+impl Words {
+    /// The bytes that they take.
+    pub const MEMORY: usize = 4 * WORDS;
+
+    /// Words in the first `MEMORY` bytes of `memory`, which start at an even place and may hold anything.
+    pub fn new(memory: &'static mut [u8]) -> Words
+    {
+        let start = memory.as_mut_ptr() as *mut u16;
+        unsafe {
+            Words {
+                main: &mut *(start as *mut [u16; WORDS]),
+                back: &mut *(start.add(WORDS) as *mut [u16; WORDS]),
+            }
+        }
+    }
+}
+
+/// Where the parts of the tables are in their memory: the totals of `main` first, then those of `back`, and the steps of
+/// both. The loops keep one address for all four, since they are short of registers.
+pub const BACK_TOTALS: usize = 1 << MOST;
+pub const MAIN_STEPS: usize = BACK_TOTALS + (1 << (MOST - 2));
+pub const BACK_STEPS: usize = MAIN_STEPS + 8 * ((1 << MOST) + PADDING);
+/// The sorted symbols of both codes come last.
+const MAIN_ROWS: usize = BACK_STEPS + (8 << (MOST - 2));
+const BACK_ROWS: usize = MAIN_ROWS + 2 * ROOM;
+
+/// Steps after the last one of `main`. A loop copies up to 64 bytes from the entry of a literal.
+const PADDING: usize = 8;
+
+#[derive(Drop)]
+pub struct Tables {
+    pub main: Table,
+    pub back: Table,
+    /// The most bits that index `main`. It is two less for `back`.
+    pub most: usize,
+    /// The longest match that is a whole step.
+    pub short: usize,
+}
+
+/// How long a match that is a whole step may be. Wider copies cost each step more, and spare the branches of longer
+/// matches, so it depends on how likely those are, which the lengths of their codes tell. `ends` has the places after the
+/// literals in each row.
+#[inline(always)]
+fn short_for(code: &Code, ends: &[u16; 16]) -> usize
+{
+    // In parts of 2^15.
+    let (mut middle, mut long) = (0u32, 0u32);
+    let mut length = 1;
+    'rows: while length < 16 {
+        let part = 32768u32 >> length;
+        let mut k = ends[length] as usize;
+        while k < code.next[length] as usize {
+            let symbol = code.sorted[k];
+            middle += if 268 <= symbol && symbol < 272 { part } else { 0 };
+            long += if 272 <= symbol && symbol < 277 { part } else { 0 };
+            k += 1;
+        }
+        length += 1;
+    }
+    if long > LONG {
+        64
+    } else if middle + long > MIDDLE {
+        32
+    } else {
+        16
+    }
+}
+
+const MIDDLE: u32 = 32768 * 35 / 1000;
+const LONG: u32 = 32768 * 60 / 1000;
+
+/// Takes one more bit, which no entry depends on: the first `half` entries are copied after themselves. It copies at
+/// least eight, and there is room for sixteen in any table.
+#[inline(always)]
+fn widen(steps: &mut [Step], totals: &mut [u8], half: usize)
+{
+    let mut i = 0;
+    'steps: loop {
+        let eight: [Step; 8] = copy_chunk_at(steps, i);
+        *chunk_at_mut(steps, half + i) = eight;
+        i += 8;
+        if i >= half {
+            break;
+        }
+    }
+    if half <= 8 {
+        let eight: [u8; 8] = copy_chunk_at(totals, 0);
+        *chunk_at_mut(totals, half) = eight;
+        return;
+    }
+    let mut i = 0;
+    'totals: loop {
+        let some: [u8; 16] = copy_chunk_at(totals, i);
+        *chunk_at_mut(totals, half + i) = some;
+        i += 16;
+        if i >= half {
+            break;
+        }
+    }
+}
+
+/// The literals of `small` bits with those of `large` bits, in both orders. There are fewer of the first.
+#[inline(always)]
+fn both(code: &Code, words: &[u16; WORDS], small: usize, small_end: usize, large: usize, large_end: usize, steps: &mut [Step], totals: &mut [u8])
+{
+    let total = (small + large) as u8;
+    let mut i = small * ROW;
+    'fewer: while i < small_end {
+        let word = words[i] as usize;
+        let symbol = code.sorted[i] as u64;
+        let mut j = large * ROW;
+        'more: while j < large_end {
+            let other = words[j] as usize;
+            let other_symbol = code.sorted[j] as u64;
+            let at = other + (word << large);
+            steps[at] = step(TWO + other_symbol + (symbol << 8));
+            totals[at] = total;
+            let at = word + (other << small);
+            steps[at] = step(TWO + symbol + (other_symbol << 8));
+            totals[at] = total;
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+/// Fills the table of distances, up to `bits` bits.
+#[inline(always)]
+fn fill_back(work: &Work, table: &mut Table, words: &[u16; WORDS], bits: usize)
+{
+    let (code, steps, totals) = (&table.code, &mut *table.steps, &mut *table.totals);
+    table.bits = bits;
+    totals[0] = NUMBER;
+    let mut b = 1;
+    'levels: while b <= bits {
+        widen(steps, totals, 1 << (b - 1));
+        let mut k = b * ROW;
+        let end = code.next[b] as usize;
+        while k < end {
+            let symbol = code.sorted[k] as usize;
+            let at = words[k] as usize;
+            steps[at] = step(work.distances[symbol] + ((b as u64) << 32));
+            totals[at] = (NUMBER as usize + b + work.distance_extras[symbol] as usize) as u8;
+            k += 1;
+        }
+        b += 1;
+    }
+}
+
+/// Fills the table of literals and lengths, up to `bits` bits. Whole matches take distances of up to `back_bits` bits.
+/// `end` is the length of the code that ends the block, which is no entry. Every place in the table comes from words of
+/// codes that take `b` bits together, or fewer, and so is below `1 << b`.
+#[inline(always)]
+fn fill_main(
+    work: &mut Work,
+    table: &mut Table,
+    words: &[u16; WORDS],
+    ends: &[u16; 16],
+    back: &Code,
+    back_words: &[u16; WORDS],
+    end: usize,
+    bits: usize,
+    back_bits: usize,
+    short: usize,
+)
+{
+    let (code, steps, totals) = (&table.code, &mut *table.steps, &mut *table.totals);
+    table.bits = bits;
+    totals[0] = NUMBER;
+    // Bit `31 - n` is set if a distance has a code of `n` bits. Shifted to the right, that lines up what is left of a level
+    // with the bits that a first part takes.
+    let mut backs = 0u32;
+    let mut n = 1;
+    while n <= back_bits {
+        backs |= ((back.count(n) != 0) as u32) << (31 - n);
+        n += 1;
+    }
+    // The lengths of the literals' codes so far, the same as for the distances, and as they are.
+    let (mut seconds, mut firsts) = (0u32, 0u32);
+    // The numbers of bits that spell a short length so far.
+    let mut runs = 0u32;
+    let mut n = 0;
+    while n < 16 {
+        work.run_ends[n] = (n * SHORT) as u16;
+        n += 1;
+    }
+    let mut b = 1;
+    'levels: while b <= bits {
+        widen(steps, totals, 1 << (b - 1));
+        let literals_end = ends[b] as usize;
+        let mut k = b * ROW;
+        'literals: while k < literals_end {
+            let at = words[k] as usize;
+            steps[at] = step(ONE + code.sorted[k] as u64);
+            totals[at] = b as u8;
+            k += 1;
+        }
+        // The end of the block comes first after them.
+        k = literals_end + (end == b) as usize;
+        'lengths: while k < code.next[b] as usize {
+            let symbol = code.sorted[k] as usize - 257;
+            let at = words[k] as usize;
+            steps[at] = step(work.lengths[symbol] + ((b as u64) << 32));
+            let extra = work.length_extras[symbol] as usize;
+            let t = b + extra;
+            totals[at] = NUMBER + t as u8;
+            // Short ones that leave room for a distance.
+            if t < bits {
+                let base = LENGTH_BASES[symbol] as usize;
+                let mut more = 0;
+                while more < 1 << extra && base + more <= short {
+                    let n = work.run_ends[t] as usize;
+                    work.runs[n] = (at + (more << b) | (base + more) << 24) as u32;
+                    work.run_ends[t] = n as u16 + 1;
+                    runs |= 1 << t;
+                    more += 1;
+                }
+            }
+            k += 1;
+        }
+        // Pairs of literals: one of `a` bits and one of `b - a`, for each `a` up to half of `b`.
+        let mut left = firsts & (seconds >> (31 - b)) & ((2 << (b / 2)) - 1);
+        'pairs: while left != 0 {
+            let a = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let c = b - a;
+            let (a_end, c_end) = (ends[a] as usize, ends[c] as usize);
+            if a == c {
+                let mut j = a * ROW;
+                while j < a_end {
+                    let high = (words[j] as usize) << a;
+                    let second = TWO + ((code.sorted[j] as u64) << 8);
+                    let mut i = a * ROW;
+                    while i < a_end {
+                        let at = high + words[i] as usize;
+                        steps[at] = step(second + code.sorted[i] as u64);
+                        totals[at] = b as u8;
+                        i += 1;
+                    }
+                    j += 1;
+                }
+            } else if a_end - a * ROW < c_end - c * ROW {
+                both(code, words, a, a_end, c, c_end, steps, totals);
+            } else {
+                both(code, words, c, c_end, a, a_end, steps, totals);
+            }
+        }
+        let some = (literals_end > b * ROW) as u32;
+        firsts |= some << b;
+        seconds |= some << (31 - b);
+        // Whole matches: a run that `t` bits spell, with each distance of `b - t` bits, the largest first, unless the match
+        // may overlap itself.
+        let mut left = runs & (backs >> (31 - b)) & ((1 << b) - 1);
+        'matches: while left != 0 {
+            let t = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let (from, back_end) = ((b - t) * ROW, back.next[b - t] as usize);
+            let mut n = t * SHORT;
+            let runs_end = work.run_ends[t] as usize;
+            'runs: while n < runs_end {
+                let run = work.runs[n] as usize;
+                let (word, bytes) = (run & 0xff_ffff, run >> 24);
+                let least = work.nearest[bytes] as usize;
+                let own = (b as u64) << 32 | (bytes as u64) << 40 | (bytes as u64) << 56;
+                let mut j = back_end;
+                'distances: while j > from {
+                    j -= 1;
+                    let symbol = back.sorted[j] as usize;
+                    if symbol < least {
+                        break;
+                    }
+                    let at = word + ((back_words[j] as usize) << t);
+                    steps[at] = step((work.distances[symbol] & 0xffff_ffff) + own);
+                    totals[at] = (b + work.distance_extras[symbol] as usize) as u8;
+                }
+                n += 1;
+            }
+        }
+        b += 1;
+    }
+}
+
+impl Tables {
+    /// The bytes that the tables take.
+    pub const MEMORY: usize = BACK_ROWS + 2 * ROOM;
+
+    /// Tables in the first `MEMORY` bytes of `memory`, which start at a multiple of 8 and may hold anything.
+    pub fn new(memory: &'static mut [u8]) -> Tables
+    {
+        let start = memory.as_mut_ptr();
+        // Six parts of the memory that don't overlap.
+        let (main, back) = unsafe {
+            (
+                Table::new(
+                    from_raw_parts_mut(start.add(MAIN_ROWS) as *mut u16, ROOM),
+                    from_raw_parts_mut(start.add(MAIN_STEPS) as *mut Step, 1 << MOST),
+                    from_raw_parts_mut(start, 1 << MOST),
+                ),
+                Table::new(
+                    from_raw_parts_mut(start.add(BACK_ROWS) as *mut u16, ROOM),
+                    from_raw_parts_mut(start.add(BACK_STEPS) as *mut Step, 1 << (MOST - 2)),
+                    from_raw_parts_mut(start.add(BACK_TOTALS), 1 << (MOST - 2)),
+                ),
+            )
+        };
+        Tables {
+            main,
+            back,
+            most: MOST,
+            short: 16,
+        }
+    }
+
+    /// Where the memory of the tables starts.
+    #[inline(always)]
+    pub fn start(&self) -> *const u8
+    {
+        self.main.totals.as_ptr()
+    }
+
+    /// Makes the tables of the two codes, whose symbols are sorted and measured. `ends` has the places after the literals in
+    /// each row of the first, and `end` is the length of the code that ends the block: it comes once, so that tells how
+    /// large a table the block repays. False if the format doesn't allow the codes.
+    pub fn make(&mut self, work: &mut Work, words: &mut Words, ends: &[u16; 16], end: usize) -> bool
+    {
+        let (main, back) = (&self.main.code, &self.back.code);
+        if !(main.is_whole() || main.is_lone()) {
+            return false;
+        }
+        if !(back.is_whole() || back.is_lone() || back.is_codeless()) {
+            return false;
+        }
+        let bits = (end - 1).min(self.most - 2);
+        self.fill(work, words, ends, end, bits);
+        true
+    }
+
+    #[inline(always)]
+    fn fill(&mut self, work: &mut Work, words: &mut Words, ends: &[u16; 16], end: usize, bits: usize)
+    {
+        self.main.code.set_words(bits + 2, words.main);
+        self.back.code.set_words(bits, words.back);
+        fill_back(work, &mut self.back, &*words.back, bits);
+        self.short = short_for(&self.main.code, ends);
+        fill_main(work, &mut self.main, &*words.main, ends, &self.back.code, &*words.back, end, bits + 2, bits, self.short);
+    }
+
+    /// Makes the tables of the fixed codes (RFC 1951, 3.2.6).
+    pub fn make_fixed(&mut self, work: &mut Work, words: &mut Words)
+    {
+        let mut lengths = [8u8; 288];
+        let mut symbol = 144;
+        while symbol < 280 {
+            lengths[symbol] = if symbol < 256 { 9 } else { 7 };
+            symbol += 1;
+        }
+        self.main.code.set(&lengths);
+        self.back.code.set(&[5; 32]);
+        // Two symbols of each code stand for nothing. They are last in their rows, and get no entries, so that only
+        // `Code::find` finds them.
+        self.main.code.next[8] -= 2;
+        self.back.code.next[5] -= 2;
+        let mut ends = crate::code::STARTS;
+        ends[8] += 144;
+        ends[9] += 112;
+        self.fill(work, words, &ends, 7, MOST - 2);
+    }
+
+    /// The step of a length, whose code has `length` bits, and all the bits that it takes.
+    #[inline(always)]
+    pub fn run(&self, symbol: usize, length: usize) -> (Step, u8)
+    {
+        let total = length + LENGTH_EXTRAS[symbol] as usize;
+        (step(LENGTH_STEPS[symbol] + ((length as u64) << 32)), total as u8)
+    }
+
+    /// The distance that the bits start with: its step, and all the bits that it takes.
+    #[inline(always)]
+    pub fn distance(&self, bits: Bits) -> Option<(Step, u8)>
+    {
+        let at = (bits.word & self.back.mask()) as usize;
+        let total = self.back.totals[at];
+        if total > NUMBER {
+            return Some((self.back.steps[at], total - NUMBER));
+        }
+        let (symbol, length) = self.back.code.find(bits.word);
+        if length == 0 || symbol > 29 {
+            return None;
+        }
+        let total = length + DISTANCE_EXTRAS[symbol] as usize;
+        Some((step(DISTANCE_STEPS[symbol] + ((length as u64) << 32)), total as u8))
+    }
+}

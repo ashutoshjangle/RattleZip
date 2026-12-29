@@ -1,0 +1,290 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: a header is read and sorted in one pass, up to four symbols for each load of the input.
+
+//! The header of a dynamic block (RFC 1951, 3.2.7).
+
+use core::operations::{select, transmute};
+use core::slice::{chunk_at_mut, copy_chunk_at};
+
+use crate::bits::Bits;
+use crate::bytes::load64;
+use crate::code::{Code, ROW, STARTS};
+use crate::tables;
+use crate::tables::{Tables, Words};
+
+const fn reversed() -> [u8; 128]
+{
+    let mut all = [0; 128];
+    let mut i = 0;
+    while i < 128 {
+        let mut reversed = 0;
+        let mut k = 0;
+        while k < 7 {
+            reversed |= (i >> k & 1) << (6 - k);
+            k += 1;
+        }
+        all[i] = reversed as u8;
+        i += 1;
+    }
+    all
+}
+
+const fn counting() -> [u16; 304]
+{
+    let mut all = [0; 304];
+    let mut i = 0;
+    while i < 304 {
+        all[i] = i as u16;
+        i += 1;
+    }
+    all
+}
+
+/// What the reading of a header looks up. It is one struct, so that one register leads to all of it.
+#[derive(Drop)]
+pub struct Work {
+    /// The table of the code length code is in the second half of these, as bytes: for the next seven bits, the bits that
+    /// a symbol takes, its extra bits included, and the symbol.
+    totals: [u64; 32],
+    symbols: [u64; 32],
+    /// For each symbol of the code length code: how many extra bits it has, their mask, the least number of lengths that
+    /// it gives, and the length.
+    more: [u64; 20],
+    masks: [u64; 20],
+    bases: [u64; 20],
+    values: [u64; 20],
+    /// For each length of a code: its share of 128, in the byte that counts the codes of that length; a byte for each of
+    /// its entries in a word; and where the words of its level start.
+    sizes: [u64; 8],
+    times: [u64; 8],
+    groups: [u8; 8],
+    /// Where the length of each symbol is among the bits of the header.
+    places: [u8; 24],
+    /// Seven bits in the opposite order.
+    reversed: [u8; 128],
+    /// 0, 1, 2 and so on.
+    counting: [u16; 304],
+}
+
+impl Work {
+    pub fn new() -> Work
+    {
+        Work {
+            totals: [0; 32],
+            symbols: [0; 32],
+            more: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7, 0],
+            masks: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 127, 0],
+            bases: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 11, 0],
+            values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0],
+            sizes: [0, 64 << 8, 32 << 16, 16 << 24, 8 << 32, 4 << 40, 2 << 48, 1 << 56],
+            times: [0, 0x0001_0001_0001_0001, 0x1_0000_0001, 1, 1, 1, 1, 1],
+            groups: [0, 1, 1, 1, 2, 4, 8, 16],
+            places: [9, 51, 45, 39, 33, 27, 21, 15, 12, 18, 24, 30, 36, 42, 48, 54, 0, 3, 6, 0, 0, 0, 0, 0],
+            reversed: reversed(),
+            counting: counting(),
+        }
+    }
+
+    /// Makes the table of the code length code from the 19 lengths of three bits, as the header has them. False if the
+    /// code isn't whole. A whole one fills all of the table.
+    #[inline(always)]
+    fn first_table(&mut self, lengths: u64) -> bool
+    {
+        // How many codes there are of each length, by the lowest, the middle and the highest bits of all lengths at once.
+        const EACH: u64 = 0o1111111111111111111;
+        let (a, b, c) = (lengths & EACH, lengths >> 1 & EACH, lengths >> 2 & EACH);
+        let n1 = (a & !b & !c).count_ones() as u64;
+        let n2 = (!a & b & !c).count_ones() as u64;
+        let n3 = (a & b & !c).count_ones() as u64;
+        let n4 = (!a & !b & c).count_ones() as u64;
+        let n5 = (a & !b & c).count_ones() as u64;
+        let n6 = (!a & b & c).count_ones() as u64;
+        let n7 = (a & b & c).count_ones() as u64;
+        // Where the codes of each length start, of 128.
+        let s2 = n1 << 6;
+        let s3 = s2 + (n2 << 5);
+        let s4 = s3 + (n3 << 4);
+        let s5 = s4 + (n4 << 3);
+        let s6 = s5 + (n5 << 2);
+        let s7 = s6 + (n6 << 1);
+        if s7 + n7 != 128 {
+            return false;
+        }
+        // A byte for each length. The code is whole, so each start is below 128 when a code of its length takes it.
+        let mut at = s2 << 16 | s3 << 24 | s4 << 32 | s5 << 40 | s6 << 48 | s7 << 56;
+        self.totals = [0; 32];
+        self.symbols = [0; 32];
+        let mut symbol = 0;
+        'symbols: while symbol < 19 {
+            let length = (lengths >> self.places[symbol] & 7) as usize;
+            let start = at >> (8 * length) & 127;
+            at = at.wrapping_add(self.sizes[length]);
+            let word = self.reversed[start as usize] as usize;
+            // A symbol without a code goes to the first word, which nobody reads, no times.
+            let place = self.groups[length] as usize + (word >> 3);
+            let times = self.times[length] << (8 * (word & 7));
+            self.totals[place] |= times * (self.more[symbol] + length as u64);
+            self.symbols[place] |= times * symbol as u64;
+            symbol += 1;
+        }
+        // Each level has the entries of the one before twice, and its own.
+        let mut half = 1;
+        'levels: while half < 16 {
+            let mut i = 0;
+            while i < half {
+                let (t, s) = (self.totals[half + i], self.symbols[half + i]);
+                self.totals[2 * half + i] |= t;
+                self.totals[3 * half + i] |= t;
+                self.symbols[2 * half + i] |= s;
+                self.symbols[3 * half + i] |= s;
+                i += 1;
+            }
+            half *= 2;
+        }
+        true
+    }
+
+    /// The symbol that the next seven bits start with.
+    #[inline(always)]
+    fn symbol(&self, word: u64) -> usize
+    {
+        bytes(&self.symbols)[128 + (word & 127) as usize] as usize
+    }
+}
+
+#[inline(always)]
+fn bytes(words: &[u64; 32]) -> &[u8; 256]
+{
+    unsafe { transmute(words) }
+}
+
+/// A place in the list of lengths: how many symbols have one, and the last.
+#[derive(Clone, Copy)]
+struct Place {
+    bits: Bits,
+    last: usize,
+    filled: usize,
+}
+
+/// Takes one symbol of the list, which is a length for one symbol or for a run. Fewer than 286 have one so far. The
+/// symbols go to the row of their length: at most six of them, since a longer run is of zeros, whose row nobody reads.
+/// A row has no more symbols than have a length, so there is room for eight. If there were not enough bits, their count
+/// wraps, which the caller sees.
+#[inline(always)]
+fn take(work: &Work, code: &mut Code, p: Place) -> Place
+{
+    let word = p.bits.word;
+    let total = bytes(&work.totals)[128 + (word & 127) as usize] as u64;
+    let symbol = work.symbol(word);
+    let run = ((word >> (total - work.more[symbol]) & work.masks[symbol]) + work.bases[symbol]) as usize;
+    let last = unsafe { select(symbol == 16, p.last, work.values[symbol] as usize) };
+    let k = code.next[last] as usize;
+    let symbols: [u16; 8] = copy_chunk_at(&work.counting, p.filled);
+    *chunk_at_mut(&mut *code.sorted, k) = symbols;
+    code.next[last] = (k + run) as u16;
+    Place {
+        bits: Bits {
+            word: word >> total,
+            count: p.bits.count.wrapping_sub(total),
+            next: p.bits.next,
+        },
+        last,
+        filled: p.filled + run,
+    }
+}
+
+/// Takes symbols until `end` or more have a length. Four take at most 56 bits.
+#[inline(always)]
+fn lengths(input: &[u8], work: &Work, code: &mut Code, p: Place, end: usize) -> Option<Place>
+{
+    let mut p = p;
+    'groups: while p.filled < end {
+        p.bits = p.bits.fill(input);
+        p = take(work, code, p);
+        if p.filled < end {
+            p = take(work, code, p);
+            if p.filled < end {
+                p = take(work, code, p);
+                if p.filled < end {
+                    p = take(work, code, p);
+                }
+            }
+        }
+        if p.bits.count > 64 {
+            return None;
+        }
+    }
+    Some(p)
+}
+
+/// Reads the header at `bits`, and makes the tables. None if the header is not valid, or not whole.
+pub fn header(
+    input: &[u8],
+    bits: Bits,
+    work: &mut Work,
+    filling: &mut tables::Work,
+    words: &mut Words,
+    tables: &mut Tables,
+) -> Option<Bits>
+{
+    let bits = bits.fill(input);
+    if bits.count < 14 {
+        return None;
+    }
+    let word = bits.word;
+    let literals = (word & 31) as usize + 257;
+    let distances = (word >> 5 & 31) as usize + 1;
+    if literals > 286 || distances > 30 {
+        return None;
+    }
+    // The lengths of the code length code: up to 57 bits.
+    let taken = 3 * ((word >> 10 & 15) as usize + 4);
+    let at = bits.position() + 14;
+    if at + taken > input.len() * 8 {
+        return None;
+    }
+    let first = if at / 8 + 8 <= input.len() {
+        load64(input, at / 8) >> (at % 8)
+    } else {
+        Bits::at(input, at).word
+    };
+    if !work.first_table(first & ((1 << taken) - 1)) {
+        return None;
+    }
+
+    let (main, back) = (&mut tables.main.code, &mut tables.back.code);
+    main.next = STARTS;
+    back.next = STARTS;
+    let p = Place {
+        bits: Bits::at(input, at + taken),
+        last: 0,
+        filled: 0,
+    };
+    if work.symbol(p.bits.word) == 16 {
+        // There is nothing before it to repeat.
+        return None;
+    }
+    let p = lengths(input, work, main, p, 257)?;
+    // This is the length of symbol 256, which ends the block. In each row, the literals are before it.
+    let end = p.last;
+    let mut ends = main.next;
+    ends[end] -= (p.filled - 256) as u16;
+    let p = lengths(input, work, main, p, literals)?;
+    // A run may go on from the one code to the other.
+    let over = p.filled - literals;
+    main.next[p.last] -= over as u16;
+    back.next[p.last] += over as u16;
+    *chunk_at_mut(&mut *back.sorted, p.last * ROW) = copy_chunk_at::<u16, 8>(&work.counting, 0);
+    let p = lengths(input, work, back, Place { filled: over, ..p }, distances)?;
+    if p.filled != distances || end == 0 {
+        return None;
+    }
+    main.measure();
+    back.measure();
+    if tables.make(filling, words, &ends, end) {
+        Some(p.bits)
+    } else {
+        None
+    }
+}

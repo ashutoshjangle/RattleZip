@@ -1,0 +1,325 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Decodes a stream a part at a time. The caller holds a part of the input and a window of the output, and `run` goes
+//! on until one of them runs out: the caller then slides it, and calls again.
+
+use crate::Error;
+use crate::bits::Bits;
+use crate::bytes::{load16, put};
+use crate::copy::SLACK;
+use crate::header::{Work, header};
+use crate::symbols::{Way, symbols};
+use crate::tables;
+use crate::tables::{Tables, Words};
+use crate::{find, wide};
+
+/// The bytes that the header of a block takes, at most, and the eight that a load may take after it.
+pub const HEADER: usize = 640;
+
+/// The bits that index the table of literals and lengths, at most.
+pub const MOST: usize = 12;
+
+/// Why `run` came back.
+#[derive(Clone, Copy, Debug)]
+pub enum Pause {
+    /// The output reached the window's limit, which is `SLACK` bytes before its end.
+    Room,
+    /// The part of the input runs low, and there is more. The bytes before `Stream::needs` can be dropped.
+    Input,
+    /// A dynamic block that is not the last starts at or past the bit that `run` was to stop at.
+    Stop,
+    /// The stream has ended.
+    End,
+}
+
+/// The kinds of block, and the place between two blocks.
+const STORED: u64 = 0;
+const FIXED: u64 = 1;
+const OWN: u64 = 2;
+const BETWEEN: u64 = 3;
+
+/// A place in a stream.
+#[derive(Clone, Copy)]
+pub struct Stream {
+    bits: Bits,
+    kind: u64,
+    /// This block is the last, or the one before was if the place is between blocks.
+    last: bool,
+    /// What is left of a stored block.
+    left: usize,
+    /// The bit of the part where the header of the last dynamic block started, or `NONE`. It may be before the part.
+    begun: isize,
+}
+
+const NONE: isize = isize::MIN;
+
+impl Stream {
+    /// The place at bit `bit` of the part of the input, where a block starts.
+    pub fn at(input: &[u8], bit: usize) -> Stream
+    {
+        Stream {
+            bits: Bits::at(input, bit),
+            kind: BETWEEN,
+            last: false,
+            left: 0,
+            begun: NONE,
+        }
+    }
+
+    /// The first byte of the part that it still needs. Bits that it holds already come from up to eight bytes before
+    /// the next one that it loads.
+    pub fn needs(&self) -> usize
+    {
+        if self.bits.next > 8 { self.bits.next - 8 } else { 0 }
+    }
+
+    /// Tells it that the bytes before `by`, which is at most `needs`, were dropped from the part.
+    pub fn moved(&mut self, by: usize)
+    {
+        self.bits.next -= by;
+        if self.begun != NONE {
+            self.begun -= 8 * by as isize;
+        }
+    }
+
+    /// The bit of the part after the last one that it took.
+    pub fn position(&self) -> usize
+    {
+        self.bits.position()
+    }
+}
+
+/// The bits of tables that a block of `size` bytes repays.
+#[inline(always)]
+fn most_for(size: usize) -> usize
+{
+    if size < 500 {
+        9
+    } else if size < 1500 {
+        10
+    } else if size < LARGE {
+        11
+    } else {
+        MOST
+    }
+}
+
+/// Blocks from this size on repay the largest tables.
+const LARGE: usize = 8000;
+
+/// Keeps the tables of one thread from stream to stream.
+#[derive(Drop)]
+pub struct Decoder {
+    work: Work,
+    filling: tables::Work,
+    words: Words,
+    own: Tables,
+    /// The tables of the fixed codes, once a block has asked for them.
+    fixed: Tables,
+    ready: bool,
+}
+
+impl Decoder {
+    /// The bytes of memory that a decoder takes for its tables.
+    pub const MEMORY: usize = 2 * Tables::MEMORY + Words::MEMORY;
+
+    /// A decoder whose tables are in the first `MEMORY` bytes of `memory`. They start at a multiple of 8, and may hold
+    /// anything.
+    pub fn new(memory: &'static mut [u8]) -> Decoder
+    {
+        let (own, rest) = memory.split_at_mut(Tables::MEMORY);
+        let (fixed, words) = rest.split_at_mut(Tables::MEMORY);
+        Decoder {
+            work: Work::new(),
+            filling: tables::Work::new(),
+            words: Words::new(words),
+            own: Tables::new(own),
+            fixed: Tables::new(fixed),
+            ready: false,
+        }
+    }
+
+    /// Chooses the size of the tables for the first block of a stream of `size` bytes. It only matters for speed.
+    pub fn expect(&mut self, size: usize)
+    {
+        self.own.most = most_for(size);
+    }
+
+    /// Takes the header of a block, or tells why there is none to take. `stop` counts from the start of the part.
+    #[inline(always)]
+    fn open(&mut self, s: &mut Stream, input: &[u8], more: bool, stop: usize) -> Result<Option<Pause>, Error>
+    {
+        if s.last {
+            return Ok(Some(Pause::End));
+        }
+        if more && input.len() - s.bits.next < HEADER {
+            return Ok(Some(Pause::Input));
+        }
+        let bits = s.bits.fill(input);
+        if bits.count < 3 {
+            return Err(Error::Invalid);
+        }
+        let head = bits.word & 7;
+        // Only where a thread can find a block may another piece start.
+        if head == 4 && bits.position() >= stop {
+            s.bits = bits;
+            return Ok(Some(Pause::Stop));
+        }
+        let rest = bits.skip(3);
+        let kind = head >> 1;
+        if kind == STORED {
+            let at = rest.byte();
+            if input.len() - at < 4 {
+                return Err(Error::Invalid);
+            }
+            let left = load16(input, at) as usize;
+            if left + load16(input, at + 2) as usize != 0xffff {
+                return Err(Error::Invalid);
+            }
+            s.left = left;
+            s.bits = Bits {
+                word: 0,
+                count: 0,
+                next: at + 4,
+            };
+        } else if kind == FIXED {
+            if !self.ready {
+                self.fixed.make_fixed(&mut self.filling, &mut self.words);
+                self.ready = true;
+            }
+            s.bits = rest;
+        } else if kind == OWN {
+            // Encoders tend to make blocks of one size, so this one may be as large as the last.
+            let here = bits.position() as isize;
+            if s.begun != NONE {
+                self.own.most = most_for((here - s.begun) as usize / 8);
+            }
+            s.begun = here;
+            let Some(after) = header(input, rest, &mut self.work, &mut self.filling, &mut self.words, &mut self.own) else {
+                return Err(Error::Invalid)
+            };
+            s.bits = after;
+        } else {
+            return Err(Error::Invalid);
+        }
+        s.kind = kind;
+        s.last = head & 1 == 1;
+        Ok(None)
+    }
+
+    /// Goes on with the stream from `s`, writing to `window` from `end` on, and gives the new end. `input` is a part of
+    /// the stream's bytes, and there is `more` after it or not. The stream's bytes in the window start at `from`; if
+    /// that is 0, there are at least `WINDOW` of them before `end`. In either case `end` is at least `WINDOW`, and at
+    /// most `window.len() - SLACK`. The bytes before `from` are never part of the output.
+    pub fn run(
+        &mut self,
+        s: &mut Stream,
+        input: &[u8],
+        more: bool,
+        stop: usize,
+        window: &mut [u8],
+        from: usize,
+        end: usize,
+    ) -> Result<(usize, Pause), Error>
+    {
+        let limit = window.len() - SLACK;
+        let mut end = end;
+        'turns: loop {
+            if s.kind == BETWEEN {
+                if let Some(pause) = self.open(s, input, more, stop)? {
+                    return Ok((end, pause));
+                }
+            }
+            if s.kind == STORED {
+                let there = input.len() - s.bits.next;
+                let room = if end < limit { limit - end } else { 0 };
+                let count = s.left.min(there).min(room);
+                put(window, end, input.split_at(s.bits.next).1.split_at(count).0);
+                end += count;
+                s.left -= count;
+                s.bits.next += count;
+                if s.left == 0 {
+                    s.kind = BETWEEN;
+                } else if count == room {
+                    return Ok((end, Pause::Room));
+                } else if more {
+                    return Ok((end, Pause::Input));
+                } else {
+                    return Err(Error::Invalid);
+                }
+                continue;
+            }
+            let tables = if s.kind == FIXED { &self.fixed } else { &self.own };
+            let (bits, reached, way) = symbols(tables, input, more, s.bits, window, from, end)?;
+            s.bits = bits;
+            end = reached;
+            match way {
+                Way::Ended => s.kind = BETWEEN,
+                Way::Room => return Ok((end, Pause::Room)),
+                Way::Input => return Ok((end, Pause::Input)),
+            }
+        }
+    }
+
+    /// The same, writing 16-bit values, where a marker stands for a byte before the start. The window starts with
+    /// `WINDOW` markers or values.
+    pub fn run_wide(
+        &mut self,
+        s: &mut Stream,
+        input: &[u8],
+        more: bool,
+        stop: usize,
+        window: &mut [u16],
+        end: usize,
+    ) -> Result<(usize, Pause), Error>
+    {
+        let limit = window.len() - SLACK;
+        let mut end = end;
+        'turns: loop {
+            if s.kind == BETWEEN {
+                if let Some(pause) = self.open(s, input, more, stop)? {
+                    return Ok((end, pause));
+                }
+            }
+            if s.kind == STORED {
+                let there = input.len() - s.bits.next;
+                let room = if end < limit { limit - end } else { 0 };
+                let count = s.left.min(there).min(room);
+                wide::widen(
+                    input.split_at(s.bits.next).1.split_at(count).0,
+                    window.split_at_mut(end).1.split_at_mut(count).0,
+                );
+                end += count;
+                s.left -= count;
+                s.bits.next += count;
+                if s.left == 0 {
+                    s.kind = BETWEEN;
+                } else if count == room {
+                    return Ok((end, Pause::Room));
+                } else if more {
+                    return Ok((end, Pause::Input));
+                } else {
+                    return Err(Error::Invalid);
+                }
+                continue;
+            }
+            let tables = if s.kind == FIXED { &self.fixed } else { &self.own };
+            let (bits, reached, way) = wide::symbols(tables, input, more, s.bits, window, end)?;
+            s.bits = bits;
+            end = reached;
+            match way {
+                Way::Ended => s.kind = BETWEEN,
+                Way::Room => return Ok((end, Pause::Room)),
+                Way::Input => return Ok((end, Pause::Input)),
+            }
+        }
+    }
+
+    /// Looks for the first bit from `from` on, and before `to`, where a dynamic block that is not the last may start.
+    /// It gives the bit, or else how far it has looked: the part may be too short to look up to `to`.
+    pub fn find(&mut self, input: &[u8], more: bool, from: usize, to: usize) -> Result<usize, usize>
+    {
+        find::next(input, more, from, to)
+    }
+}

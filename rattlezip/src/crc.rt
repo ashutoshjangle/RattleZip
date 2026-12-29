@@ -1,0 +1,365 @@
+//! CRC-32 with the polynomial of zip (reflected 0xEDB88320).
+//!
+//! Data is taken as words of 32 bytes. A word may be dropped if a fitting amount is added to words further on: a byte's
+//! share of the CRC equals that of four other bytes, in the same column of the words `NEAR` of `WORDS` further on. Each
+//! of these depends on the byte bit by bit, so it is the sum of two lookups by four bits, and one instruction makes 32
+//! such lookups. (This takes distances for which the 32 bits of the four bytes have independent shares. For others `folds`
+//! would not end, when this is compiled.) What is left in the end is as short as the largest distance, and goes
+//! through tables of the usual kind, 16 bytes at a time.
+//!
+//! `combine` gives the CRC of two pieces from those of each and the second one's length, so pieces can be summed on
+//! different threads.
+
+#![dialect(Rattle)]
+
+use core::simd::Simd;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+
+const POLY: u32 = 0xEDB88320;
+
+type Word = Simd<u8, 32>;
+
+/// How many words further on the four bytes are.
+const NEAR: [usize; 4] = [3, 5, 6, 8];
+const FAR: usize = 8;
+
+/// Data of fewer words goes through the tables alone.
+const FEWEST: usize = FAR + 2;
+
+/// A word may also be dropped if it is added, as it is, to the words that are so many further on. That is because
+/// x^-145 + x^-183 + x^-211 + x^-300 = 1 modulo the polynomial, and so also for the powers of x^256, which stand for
+/// whole words: in this arithmetic, to square a sum is to square each of its parts.
+const SPARSE: [usize; 4] = [145, 183, 211, 300];
+const SPAN: usize = 300;
+
+/// Data of at least so many words is shortened to `SPAN` words in that way first.
+const LONG: usize = 3 * SPAN;
+
+/// 16 tables of 256 entries: table k maps a byte to its CRC followed by k zero bytes.
+static TABLE: [u32; 16 * 256] = table();
+
+/// For each distance, what the low and the high four bits of a byte add there: 8 tables of 16 bytes, twice each.
+static FOLDS: [[u8; 32]; 8] = folds();
+
+/// x^(2^k) modulo the polynomial, for k from 0 to 31.
+static POWERS: [u32; 32] = powers();
+
+#[derive(Drop)]
+pub struct Crc {
+    folds: [Word; 8],
+}
+
+const fn table() -> [u32; 16 * 256] {
+    let mut table = [0u32; 16 * 256];
+    let mut i: usize = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { (c >> 1) ^ POLY } else { c >> 1 };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    while i < 16 * 256 {
+        let before = table[i - 256];
+        table[i] = (before >> 8) ^ table[(before & 0xff) as usize];
+        i += 1;
+    }
+    table
+}
+
+const fn powers() -> [u32; 32] {
+    let mut powers = [0u32; 32];
+    let mut p: u32 = 1 << 30;
+    let mut n: usize = 0;
+    while n < 32 {
+        powers[n] = p;
+        p = multiply(p, p);
+        n += 1;
+    }
+    powers
+}
+
+/// a * b modulo the polynomial, in the reflected bit order.
+const fn multiply(a: u32, b: u32) -> u32 {
+    let mut m: u32 = 1 << 31;
+    let mut p: u32 = 0;
+    let mut b = b;
+    'bits: loop {
+        if a & m != 0 {
+            p ^= b;
+            if a & (m - 1) == 0 {
+                return p;
+            }
+        }
+        m >>= 1;
+        if m == 0 {
+            return p;
+        }
+        b = if b & 1 != 0 { (b >> 1) ^ POLY } else { b >> 1 };
+    }
+}
+
+/// The share of the CRC that byte `b` has if `words` words follow it.
+const fn share(b: u32, words: usize) -> u32 {
+    let mut c = b;
+    let mut k = 0;
+    while k < 8 * (1 + 32 * words) {
+        c = if c & 1 != 0 { (c >> 1) ^ POLY } else { c >> 1 };
+        k += 1;
+    }
+    c
+}
+
+const fn folds() -> [[u8; 32]; 8] {
+    // The shares of the 32 bits of the four bytes, each with the set of the bits that it was made from, so that no two
+    // have the same highest bit.
+    let mut shares = [0u32; 32];
+    let mut sets = [0u32; 32];
+    let mut bit = 0;
+    while bit < 32 {
+        let mut c = share(1 << (bit % 8), FAR - NEAR[bit / 8]);
+        let mut set = 1u32 << bit;
+        while c != 0 {
+            let top = 31 - c.leading_zeros() as usize;
+            if shares[top] == 0 {
+                shares[top] = c;
+                sets[top] = set;
+                break;
+            }
+            c ^= shares[top];
+            set ^= sets[top];
+        }
+        bit += 1;
+    }
+    let mut folds = [[0u8; 32]; 8];
+    let mut half = 0;
+    while half < 2 {
+        let mut value = 0;
+        while value < 16 {
+            let mut c = share((value as u32) << (4 * half), FAR);
+            let mut set = 0u32;
+            while c != 0 {
+                let top = 31 - c.leading_zeros() as usize;
+                c ^= shares[top];
+                set ^= sets[top];
+            }
+            let mut q = 0;
+            while q < 4 {
+                folds[2 * q + half][value] = (set >> (8 * q) & 0xff) as u8;
+                folds[2 * q + half][value + 16] = (set >> (8 * q) & 0xff) as u8;
+                q += 1;
+            }
+            value += 1;
+        }
+        half += 1;
+    }
+    folds
+}
+
+#[inline(always)]
+fn word(data: &[u8], at: usize) -> Word {
+    Word::from_array(copy_chunk_at(data, at))
+}
+
+impl Crc {
+    pub fn new() -> Crc {
+        let mut folds = [Word::splat(0); 8];
+        let mut k = 0;
+        while k < 8 {
+            folds[k] = Word::from_array(FOLDS[k]);
+            k += 1;
+        }
+        Crc { folds }
+    }
+
+    /// The state after `data`, with tables alone.
+    fn plain(&self, state: u32, data: &[u8]) -> u32 {
+        let t = &TABLE;
+        let n = data.len();
+        let mut c = state;
+        let mut i: usize = 0;
+        'sixteens: while i + 16 <= n {
+            let a = u64::from_le_bytes(copy_chunk_at(data, i)) ^ c as u64;
+            let b = u64::from_le_bytes(copy_chunk_at(data, i + 8));
+            c = t[15 * 256 + (a & 0xff) as usize]
+                ^ t[14 * 256 + (a >> 8 & 0xff) as usize]
+                ^ t[13 * 256 + (a >> 16 & 0xff) as usize]
+                ^ t[12 * 256 + (a >> 24 & 0xff) as usize]
+                ^ t[11 * 256 + (a >> 32 & 0xff) as usize]
+                ^ t[10 * 256 + (a >> 40 & 0xff) as usize]
+                ^ t[9 * 256 + (a >> 48 & 0xff) as usize]
+                ^ t[8 * 256 + (a >> 56) as usize]
+                ^ t[7 * 256 + (b & 0xff) as usize]
+                ^ t[6 * 256 + (b >> 8 & 0xff) as usize]
+                ^ t[5 * 256 + (b >> 16 & 0xff) as usize]
+                ^ t[4 * 256 + (b >> 24 & 0xff) as usize]
+                ^ t[3 * 256 + (b >> 32 & 0xff) as usize]
+                ^ t[2 * 256 + (b >> 40 & 0xff) as usize]
+                ^ t[256 + (b >> 48 & 0xff) as usize]
+                ^ t[(b >> 56) as usize];
+            i += 16;
+        }
+        'bytes: while i < n {
+            c = (c >> 8) ^ t[((c ^ data[i] as u32) & 0xff) as usize];
+            i += 1;
+        }
+        c
+    }
+
+    /// What a word adds to the four words further on.
+    #[inline(always)]
+    fn shares(f: &[Word; 8], w: Word) -> (Word, Word, Word, Word) {
+        // The masks right before the lookups tell the compiler that no index is past the end of a table.
+        let (low, high) = (w & Word::splat(15), w >> Word::splat(4) & Word::splat(15));
+        (
+            f[0].swizzle_dyn_within::<16>(low) ^ f[1].swizzle_dyn_within::<16>(high),
+            f[2].swizzle_dyn_within::<16>(low) ^ f[3].swizzle_dyn_within::<16>(high),
+            f[4].swizzle_dyn_within::<16>(low) ^ f[5].swizzle_dyn_within::<16>(high),
+            f[6].swizzle_dyn_within::<16>(low) ^ f[7].swizzle_dyn_within::<16>(high),
+        )
+    }
+
+    /// Drops the word at byte `at` of `data`. `sums` has what the words before it add to it and the next ones, and that
+    /// for this one is at `k`.
+    #[inline(always)]
+    fn drop_word(f: &[Word; 8], data: &[u8], at: usize, sums: &mut [Word; FAR], k: usize) {
+        let (p, q, r, s) = Crc::shares(f, word(data, at) ^ sums[k]);
+        sums[(k + NEAR[0]) % FAR] ^= p;
+        sums[(k + NEAR[1]) % FAR] ^= q;
+        sums[(k + NEAR[2]) % FAR] ^= r;
+        // The place of this word is now that of the one `FAR` further on.
+        sums[k] = s;
+    }
+
+    /// Drops all words of `data` but the last `FAR`, and gives what those become. `data` has whole words, and at least
+    /// `FAR` of them.
+    #[inline(never)]
+    fn fold(&self, state: u32, data: &[u8]) -> [u8; 32 * FAR] {
+        let count = data.len() / 32 - FAR;
+        let f = self.folds;
+        let mut first = [0u8; 32];
+        *chunk_at_mut(&mut first, 0) = state.to_le_bytes();
+        let mut sums = [Word::splat(0); FAR];
+        sums[0] = Word::from_array(first);
+        let mut done = 0;
+        'rounds: while done + FAR <= count {
+            // A round of `FAR` words, so that all places are known when this is compiled.
+            let at = 32 * done;
+            Crc::drop_word(&f, data, at, &mut sums, 0);
+            Crc::drop_word(&f, data, at + 32, &mut sums, 1);
+            Crc::drop_word(&f, data, at + 64, &mut sums, 2);
+            Crc::drop_word(&f, data, at + 96, &mut sums, 3);
+            Crc::drop_word(&f, data, at + 128, &mut sums, 4);
+            Crc::drop_word(&f, data, at + 160, &mut sums, 5);
+            Crc::drop_word(&f, data, at + 192, &mut sums, 6);
+            Crc::drop_word(&f, data, at + 224, &mut sums, 7);
+            done += FAR;
+        }
+        let mut k = 0;
+        'rest: while done < count {
+            Crc::drop_word(&f, data, 32 * done, &mut sums, k);
+            k += 1;
+            done += 1;
+        }
+        let mut rest = [0u8; 32 * FAR];
+        let mut n = 0;
+        'last: while n < FAR {
+            let sum = sums[(k + n) % FAR];
+            *chunk_at_mut(&mut rest, 32 * n) = (word(data, 32 * (count + n)) ^ sum).to_array();
+            n += 1;
+        }
+        rest
+    }
+
+    /// Drops all words of `data` but the last `SPAN`, and gives what those become. `data` has whole words, and more than
+    /// `SPAN` of them.
+    #[inline(never)]
+    fn shorten(&self, state: u32, data: &[u8]) -> [u8; 32 * SPAN] {
+        let count = data.len() / 32 - SPAN;
+        // The last `SPAN` words that were dropped, each as it was when it was. The word at `t` is at `t % SPAN`.
+        let mut ring = [0u8; 32 * SPAN];
+        let mut first = [0u8; 32];
+        *chunk_at_mut(&mut first, 0) = state.to_le_bytes();
+        let mut done = 0;
+        // Where the words are in the ring to which the four distances lead. The largest leads to the place of the word
+        // at hand.
+        let mut at = 0;
+        'parts: while done < count {
+            let (i, j, k) = ((at + SPAN - SPARSE[0]) % SPAN, (at + SPAN - SPARSE[1]) % SPAN, (at + SPAN - SPARSE[2]) % SPAN);
+            // As far as none of the four places wraps.
+            let mut turn = (count - done).min(SPAN - at);
+            turn = turn.min(SPAN - i).min(SPAN - j).min(SPAN - k);
+            if done == 0 {
+                let w = word(data, 0) ^ Word::from_array(first);
+                *chunk_at_mut(&mut ring, 0) = w.to_array();
+                turn = 1;
+            } else {
+                let mut n = 0;
+                'words: while n < turn {
+                    let w = word(data, 32 * (done + n))
+                        ^ word(&ring, 32 * (i + n))
+                        ^ word(&ring, 32 * (j + n))
+                        ^ word(&ring, 32 * (k + n))
+                        ^ word(&ring, 32 * (at + n));
+                    *chunk_at_mut(&mut ring, 32 * (at + n)) = w.to_array();
+                    n += 1;
+                }
+            }
+            done += turn;
+            at = (at + turn) % SPAN;
+        }
+        // The words that are left get what the dropped ones add, and are not dropped themselves.
+        let mut rest = [0u8; 32 * SPAN];
+        let mut n = 0;
+        'last: while n < SPAN {
+            let mut w = word(data, 32 * (count + n));
+            let mut q = 0;
+            'taps: while q < 4 {
+                if n < SPARSE[q] {
+                    w = w ^ word(&ring, 32 * ((at + n + SPAN - SPARSE[q]) % SPAN));
+                }
+                q += 1;
+            }
+            *chunk_at_mut(&mut rest, 32 * n) = w.to_array();
+            n += 1;
+        }
+        rest
+    }
+
+    /// The CRC of what `crc` covered followed by `data`. Start from 0.
+    pub fn update(&self, crc: u32, data: &[u8]) -> u32 {
+        let mut c = !crc;
+        let mut data = data;
+        let words = data.len() / 32;
+        if words >= FEWEST {
+            let (whole, rest) = data.split_at(32 * words);
+            let last = if words >= LONG {
+                let shorter = self.shorten(c, whole);
+                self.fold(0, &shorter)
+            } else {
+                self.fold(c, whole)
+            };
+            c = self.plain(0, &last);
+            data = rest;
+        }
+        !self.plain(c, data)
+    }
+
+    /// The CRC of A followed by B, from the CRCs of A and B and the length of B.
+    pub fn combine(&self, a: u32, b: u32, b_len: u64) -> u32 {
+        let mut p: u32 = 1 << 31;
+        let mut n = b_len;
+        let mut k: usize = 3;
+        'powers: while n != 0 {
+            if n & 1 != 0 {
+                p = multiply(POWERS[k & 31], p);
+            }
+            n >>= 1;
+            k += 1;
+        }
+        multiply(p, a) ^ b
+    }
+}

@@ -1,0 +1,62 @@
+//! Memory for buffers, in blocks that are each a huge page if the system has many to give. Such a page takes one fault
+//! instead of 512, is given back at once when the process ends, and spares lookups in the page tables. But if there is
+//! none, the kernel stops to move other memory together, for tens of milliseconds, and mostly in vain. So huge pages are
+//! asked for only if it says that there are more than enough. A block is new zeros, and is kept until the process ends.
+
+#![dialect(Rattle)]
+
+use std::sync::Mutex;
+
+/// The size of a huge page. Only a mapping of exactly this size asks for one.
+pub const BLOCK: usize = 2 << 20;
+
+/// How many blocks are mapped at once if they are not to be huge pages.
+const MANY: usize = 8;
+
+/// Gives out blocks, to any thread.
+#[derive(Drop)]
+pub struct Blocks {
+    huge: bool,
+    /// Blocks that are mapped, and not given out.
+    left: Mutex<Vec<&'static mut [u8]>>,
+}
+
+fn map(size: usize) -> &'static mut [u8] {
+    unsafe {
+        let start = core::operations::map_pages(size);
+        if core::operations::addr(start) == 0 {
+            panic!("the system has no memory left");
+        }
+        core::slice::from_raw_parts_mut(start, size)
+    }
+}
+
+impl Blocks {
+    pub fn new(huge: bool) -> Blocks {
+        Blocks { huge, left: Mutex::new(Vec::with_capacity(MANY)) }
+    }
+
+    pub fn take(&self) -> &'static mut [u8] {
+        if self.huge {
+            return map(BLOCK);
+        }
+        let mut left = self.left.lock();
+        if left.is_empty() {
+            let mut rest = map(MANY * BLOCK);
+            let mut k = 0;
+            while k < MANY {
+                let (block, more) = rest.split_at_mut(BLOCK);
+                left.push(block);
+                rest = more;
+                k += 1;
+            }
+        }
+        left.pop().unwrap()
+    }
+}
+
+/// The bytes as 16-bit values. A block starts at a page, so an even place in it suits them.
+pub fn as_values<'a>(bytes: &'a mut [u8]) -> &'a mut [u16] {
+    let count = bytes.len() / 2;
+    unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut u16, count) }
+}

@@ -1,0 +1,11 @@
+# Other people's programs and the test archives: the README says how to get them.
+/ext/
+/tools/
+/corpus/
+# Made by the scripts
+/build/
+/logs/
+target/
+__pycache__/
+# Research notes with paths of the machine they were written on
+/notes/*.md

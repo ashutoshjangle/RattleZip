@@ -1,0 +1,34 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: one crate made of the bytes, common and inflate crates of examples/zlib, with the
+// proofs left out, tables kept between streams, streams decoded a part at a time, and decoding from the middle.
+
+//! A decoder of raw deflate streams (RFC 1951).
+//!
+//! `Decoder::run` decodes a part of a stream from the start, or from a block whose window is known. `Decoder::find` and
+//! `Decoder::run_wide` decode from the middle of a stream, where the bytes before are not known yet: they stand as
+//! markers in the output, and `resolve` puts them right later.
+
+#![dialect(Rattle)]
+
+mod bits;
+mod bytes;
+mod code;
+mod copy;
+mod find;
+mod header;
+mod stream;
+mod symbols;
+mod table;
+mod tables;
+mod wide;
+
+pub use copy::SLACK;
+pub use stream::{Decoder, HEADER, Pause, Stream};
+pub use wide::{WINDOW, last_marker, mark, narrow, resolve};
+
+/// The stream is not valid.
+#[derive(Clone, Copy, Debug)]
+pub enum Error {
+    Invalid,
+}

@@ -1,0 +1,39 @@
+RattleZip
+
+RattleZip is licensed under the Apache License, Version 2.0 (see LICENSE). Parts of it come from other projects, whose
+licenses are in third_party.
+
+Rattle (https://github.com/anthropics/rattle), commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
+Copyright 2026 Anthropic PBC. Apache-2.0.
+- rattlezip/rzflate is derived from the bytes, common and inflate crates of its examples/zlib. It was modified: the
+  contracts and proofs were left out, streams are decoded a part at a time and from the middle, the loops, the tables and
+  the reading of headers were rewritten, and a finder of blocks was added.
+- The program in bin has parts of its standard library in it. The notices and licenses for that library are in
+  third_party/rattle.
+
+According to Rattle's notice, the files that rattlezip/rzflate was made from adapt or follow these projects:
+
+fdeflate 0.3.7 (https://github.com/image-rs/fdeflate)
+MIT or Apache-2.0. By the image-rs Developers.
+- bits.rt was nearly its code, and tables.rt was close to it.
+
+zlib-rs 0.6.9 (https://github.com/trifectatechfoundation/zlib-rs)
+Zlib. (C) 2024 Trifecta Tech Foundation.
+- bits.rt is close to it.
+
+zlib-ng (https://github.com/zlib-ng/zlib-ng)
+Zlib. (C) 1995-2024 Jean-loup Gailly and Mark Adler.
+- copy.rt was close to it.
+
+libdeflate (https://github.com/ebiggers/libdeflate)
+MIT. Copyright 2016 Eric Biggers and 2024 Google LLC.
+- bytes.rt, code.rt, symbols.rt and table.rt follow it.
+
+zlib (https://zlib.net)
+Zlib. (C) 1995-2026 Jean-loup Gailly and Mark Adler.
+- The decoder began from earlier crates of Anthropic's that carry its notice.
+
+These gave ideas, but no code:
+
+- rapidgzip (https://github.com/mxmlnkn/rapidgzip): the way to decode one stream on many threads.
+- "Chorba" by Sam Russell: the CRC for long runs.

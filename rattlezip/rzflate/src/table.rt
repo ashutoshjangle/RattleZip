@@ -1,0 +1,64 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: another form of the entries, and memory that the caller gives.
+
+//! A table of what the next bits of the input stand for.
+
+use crate::code::Code;
+
+/// Writes `count` literals, or copies `run` bytes from `number` back.
+/// In an entry that only gives a number, `count` is the symbol.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Step {
+    /// The literals, or the mask of the extra bits.
+    pub low: u16,
+    pub base: u16,
+    /// The bits before the extra bits.
+    pub before: u8,
+    /// All the bytes that a whole step gives: `count` and `run` together.
+    pub ahead: u8,
+    pub count: u8,
+    pub run: u8,
+}
+
+impl Step {
+    #[inline(always)]
+    pub fn number(&self, word: u64) -> usize
+    {
+        self.base as usize + (word >> self.before & self.low as u64) as usize
+    }
+}
+
+/// The total of an entry that only gives a number has this added. Alone, it marks an entry that says nothing.
+pub const NUMBER: u8 = 128;
+
+/// Indexed by the next `bits` bits. The bits that each entry takes are kept apart, since the next lookup waits for them.
+#[derive(Drop)]
+pub struct Table {
+    pub code: Code,
+    pub bits: usize,
+    pub steps: &'static mut [Step],
+    pub totals: &'static mut [u8],
+}
+
+impl Table {
+    /// A table with room for `totals.len()` entries. What the slices hold does not matter: whoever fills a table writes
+    /// the first total, and `widen` copies all entries that there are, so a total is read only once it was written, and
+    /// a step only if its total says that it was too.
+    pub fn new(sorted: &'static mut [u16], steps: &'static mut [Step], totals: &'static mut [u8]) -> Table
+    {
+        Table {
+            code: Code::new(sorted),
+            bits: 0,
+            steps,
+            totals,
+        }
+    }
+
+    #[inline(always)]
+    pub fn mask(&self) -> u64
+    {
+        (1 << self.bits) - 1
+    }
+}

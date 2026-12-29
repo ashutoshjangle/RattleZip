@@ -1,0 +1,315 @@
+//! Tests rzflate as it is compiled, with hostile streams and guarded memory.
+//!
+//!     decoder_test [CASES] [SEED]
+//!
+//! Each case makes a random deflate stream, with codes of all shapes, and often damages it. A simple decoder in this file
+//! says whether it is valid and what it gives. Then the real decoder gets it in parts of random sizes, with a window of
+//! random size, so that it pauses and goes on at all kinds of places. The window, the parts of the input and the tables
+//! each end right before a page that is not there, or start right after one, so that a single byte read or written past
+//! either end stops the test with a signal.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod guard;
+mod make;
+mod simple;
+
+use crate::guard::Guarded;
+use crate::make::{Random, make_stream};
+use rzflate::{Decoder, HEADER, Pause, SLACK, Stream, WINDOW};
+
+fn number(a: Option<&'static [u8]>, other: u64) -> u64 {
+    match a {
+        Some(b) => {
+            let mut n = 0;
+            for &c in b {
+                n = n * 10 + (c - b'0') as u64;
+            }
+            n
+        }
+        None => other,
+    }
+}
+
+struct Counts {
+    valid: u64,
+    room: u64,
+    input: u64,
+    stop: u64,
+    wide: u64,
+    switched: u64,
+    found: u64,
+}
+
+/// Holds a part of the input, right before a missing page.
+struct Part<'a> {
+    data: &'a [u8],
+    base: usize,
+    len: usize,
+}
+
+impl<'a> Part<'a> {
+    fn more(&self) -> bool {
+        self.base + self.len < self.data.len()
+    }
+    /// Drops what the stream has taken, and takes up to `size` bytes.
+    fn slide(&mut self, s: &mut Stream, size: usize) {
+        let by = s.needs();
+        s.moved(by);
+        self.base += by;
+        self.len = size.min(self.data.len() - self.base);
+    }
+    fn put<'b>(&self, memory: &'b mut Guarded) -> &'b mut [u8] {
+        let place = memory.last(self.len);
+        place.copy_from_slice(&self.data[self.base..self.base + self.len]);
+        place
+    }
+}
+
+/// Decodes all of `data` in parts. `block` stops it at each block that a scout could find, and gets the bit of its start
+/// and the size of the output so far.
+fn decode(
+    d: &mut Decoder,
+    data: &[u8],
+    r: &mut Random,
+    input: &mut Guarded,
+    window: &mut Guarded,
+    counts: &mut Counts,
+    blocks: &mut Vec<(usize, usize)>,
+) -> Option<Vec<u8>> {
+    let room = match r.below(4) {
+        0 => 1 + r.below(40),
+        1 => 1 + r.below(2000),
+        _ => 1 + r.below(60000),
+    };
+    let size = WINDOW + room + SLACK;
+    let front = r.below(2) == 0;
+    let mut out: Vec<u8> = Vec::new();
+    let mut part = Part { data, base: 0, len: 0 };
+    part.len = (HEADER + 9 + r.below(3000)).min(data.len());
+    let mut s = Stream::at(part.put(input), 0);
+    d.expect(if r.below(2) == 0 { data.len() } else { r.below(6000) });
+    let (mut from, mut end) = (WINDOW, WINDOW);
+    // Stops at each block that can be found, if any.
+    let stopping = r.below(2) == 0;
+    let mut stop = if stopping { 0 } else { usize::MAX };
+    loop {
+        let more = part.more();
+        let local = if stop == usize::MAX { stop } else { stop.saturating_sub(part.base * 8) };
+        let bytes = part.put(input);
+        let place = if front { window.first(size) } else { window.last(size) };
+        let (reached, pause) = match d.run(&mut s, bytes, more, local, place, from, end) {
+            Ok(it) => it,
+            Err(_) => return None,
+        };
+        assert!(reached >= end && reached <= size - SLACK + 258);
+        out.extend_from_slice(&place[end..reached]);
+        end = reached;
+        match pause {
+            Pause::Input => {
+                counts.input += 1;
+                assert!(more);
+                part.slide(&mut s, HEADER + 9 + r.below(5000));
+            }
+            Pause::Room => {
+                counts.room += 1;
+                assert!(end >= size - SLACK);
+                place.copy_within(end - WINDOW..end, 0);
+                from = if out.len() >= WINDOW { 0 } else { WINDOW - out.len() };
+                end = WINDOW;
+            }
+            Pause::Stop => {
+                counts.stop += 1;
+                let bit = part.base * 8 + s.position();
+                blocks.push((bit, out.len()));
+                stop = bit + 1;
+            }
+            Pause::End => {
+                let used = part.base * 8 + s.position();
+                assert!(used <= data.len() * 8);
+                return Some(out);
+            }
+        }
+    }
+}
+
+/// Decodes from the middle, as a scout does, and puts the markers right with the true bytes before.
+fn decode_wide(d: &mut Decoder, data: &[u8], start: (usize, usize), truth: &[u8], r: &mut Random, input: &mut Guarded, window: &mut Guarded, wide: &mut Guarded, counts: &mut Counts) {
+    let most = if r.below(2) == 0 { 300 } else { 70000 };
+    let size = WINDOW + 1 + r.below(most) + SLACK;
+    let front = r.below(2) == 0;
+    // The true window before the start. Bytes before the stream's first are zeros.
+    let mut before = vec![0u8; WINDOW];
+    let have = start.1.min(WINDOW);
+    before[WINDOW - have..].copy_from_slice(&truth[start.1 - have..start.1]);
+    let mut part = Part { data, base: start.0 / 8, len: 0 };
+    part.len = (HEADER + 9 + r.below(3000)).min(data.len() - part.base);
+    let mut s = Stream::at(part.put(input), start.0 % 8);
+    d.expect(usize::MAX);
+    {
+        let place = if front { wide.first_values(size) } else { wide.last_values(size) };
+        rzflate::mark(place);
+    }
+    let mut end = WINDOW;
+    let mut at = start.1;
+    let (mut marked, mut seen) = (WINDOW, WINDOW);
+    let mut resolved = vec![0u8; 80000];
+    counts.wide += 1;
+    loop {
+        let more = part.more();
+        let bytes = part.put(input);
+        let place = if front { wide.first_values(size) } else { wide.last_values(size) };
+        let (reached, pause) = match d.run_wide(&mut s, bytes, more, usize::MAX, place, end) {
+            Ok(it) => it,
+            Err(_) => panic!("the marker mode refuses a valid stream"),
+        };
+        let n = reached - end;
+        if resolved.len() < n {
+            resolved = vec![0u8; n];
+        }
+        rzflate::resolve(&place[end..reached], &before, &mut resolved);
+        assert!(resolved[..n] == truth[at..at + n], "the marker mode differs");
+        at += n;
+        end = reached;
+        match pause {
+            Pause::Input => part.slide(&mut s, HEADER + 9 + r.below(5000)),
+            Pause::Room => {
+                let after = rzflate::last_marker(place, seen, end);
+                let mut k = seen;
+                let mut slow = seen;
+                while k < end {
+                    if place[k] >= 256 {
+                        slow = k + 1;
+                    }
+                    k += 1;
+                }
+                assert!(after == slow, "last_marker is wrong");
+                if after > seen {
+                    marked = after;
+                }
+                if end - marked >= WINDOW {
+                    // The rest as bytes, in the middle of the block or not.
+                    counts.switched += 1;
+                    let bytes_size = WINDOW + 1 + r.below(50000) + SLACK;
+                    let narrow = window.last(bytes_size);
+                    rzflate::narrow(&place[end - WINDOW..end], &mut narrow[..WINDOW]);
+                    let mut end = WINDOW;
+                    loop {
+                        let more = part.more();
+                        let bytes = part.put(input);
+                        let narrow = window.last(bytes_size);
+                        let (reached, pause) = d.run(&mut s, bytes, more, usize::MAX, narrow, 0, end).unwrap();
+                        assert!(narrow[end..reached] == truth[at..at + (reached - end)], "bytes after markers differ");
+                        at += reached - end;
+                        end = reached;
+                        match pause {
+                            Pause::Input => part.slide(&mut s, HEADER + 9 + r.below(5000)),
+                            Pause::Room => {
+                                narrow.copy_within(end - WINDOW..end, 0);
+                                end = WINDOW;
+                            }
+                            _ => {
+                                assert!(at == truth.len());
+                                return;
+                            }
+                        }
+                    }
+                }
+                place.copy_within(end - WINDOW..end, 0);
+                marked = marked.saturating_sub(end - WINDOW);
+                end = WINDOW;
+                seen = WINDOW;
+            }
+            _ => {
+                assert!(at == truth.len());
+                return;
+            }
+        }
+    }
+}
+
+fn main() -> u8 {
+    let mut args = std::env::args();
+    let _ = args.next_bytes();
+    let cases = number(args.next_bytes(), 2000);
+    let seed = number(args.next_bytes(), 1);
+    let mut input = Guarded::new(1 << 20);
+    let mut window = Guarded::new(1 << 20);
+    let mut wide = Guarded::new(1 << 20);
+    let tables: &'static mut Guarded = Box::leak(Box::new(Guarded::new(1 << 18)));
+    let mut d = Decoder::new(tables.last(Decoder::MEMORY));
+    let mut counts = Counts { valid: 0, room: 0, input: 0, stop: 0, wide: 0, switched: 0, found: 0 };
+    let mut case = 0;
+    while case < cases {
+        let mut r = Random::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ case.wrapping_mul(0xD1B5_4A32_D192_ED03));
+        let data = make_stream(&mut r);
+        let want = simple::inflate(&data, 3_000_000);
+        let mut blocks = Vec::new();
+        let got = decode(&mut d, &data, &mut r, &mut input, &mut window, &mut counts, &mut blocks);
+        let same = match (&want, &got) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            println!(
+                "case {} of seed {}: the simple decoder says {}, rzflate {}",
+                case,
+                seed,
+                match &want { Some(a) => a.len() as i64, None => -1 },
+                match &got { Some(b) => b.len() as i64, None => -1 }
+            );
+            return 1;
+        }
+        if let Some(truth) = &want {
+            counts.valid += 1;
+            if !blocks.is_empty() {
+                let pick = blocks[r.below(blocks.len())];
+                decode_wide(&mut d, &data, pick, truth, &mut r, &mut input, &mut window, &mut wide, &mut counts);
+            }
+        }
+        // The finder must not pass over a block that is one.
+        if want.is_some() {
+            for &(bit, _) in &blocks {
+                let mut from = bit - r.below(400).min(bit);
+                let len = data.len().min(bit / 8 + HEADER + 9 + r.below(100));
+                let more = len < data.len();
+                loop {
+                    let place = input.last(len);
+                    place.copy_from_slice(&data[..len]);
+                    match d.find(place, more, from, bit + 1 + r.below(50)) {
+                        Ok(at) => {
+                            assert!(at >= from && at <= bit, "the finder passes over a block");
+                            if at == bit {
+                                counts.found += 1;
+                                break;
+                            }
+                            from = at + 1;
+                        }
+                        Err(_) => {
+                            // Too near to the end of the part for a header to be looked at.
+                            let least = if more { HEADER } else { 24 };
+                            assert!(bit >= (len - least.min(len)) * 8, "the finder does not find a block");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Any bytes at all.
+        let n = r.below(3000);
+        let place = input.last(n);
+        for b in place.iter_mut() {
+            *b = r.next() as u8;
+        }
+        let (from, to) = (r.below(n * 8 + 200), r.below(n * 8 + 200));
+        let _ = d.find(place, r.below(2) == 0, from, to);
+        case += 1;
+    }
+    println!(
+        "{} cases of seed {}: {} valid; pauses for room {}, input {}, blocks {}; {} from the middle, {} of them went on in bytes; {} blocks found; nothing wrong",
+        cases, seed, counts.valid, counts.room, counts.input, counts.stop, counts.wide, counts.switched, counts.found
+    );
+    0
+}

@@ -1,0 +1,41 @@
+//! Memory with a missing page before and after it.
+
+#![dialect(Rattle)]
+
+const PAGE: usize = 4096;
+
+#[derive(Drop)]
+pub struct Guarded {
+    start: *mut u8,
+    size: usize,
+}
+
+impl Guarded {
+    /// `size` bytes, a multiple of a page.
+    pub fn new(size: usize) -> Guarded {
+        unsafe {
+            let all = core::operations::map_pages(size + 2 * PAGE);
+            core::operations::unmap_pages(all, PAGE);
+            core::operations::unmap_pages(all.add(PAGE + size), PAGE);
+            Guarded { start: all.add(PAGE), size }
+        }
+    }
+
+    /// The last `count` bytes, right before a missing page.
+    pub fn last<'a>(&'a mut self, count: usize) -> &'a mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.start.add(self.size - count), count) }
+    }
+
+    /// The first `count` bytes, right after a missing page.
+    pub fn first<'a>(&'a mut self, count: usize) -> &'a mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.start, count) }
+    }
+
+    pub fn last_values<'a>(&'a mut self, count: usize) -> &'a mut [u16] {
+        unsafe { core::slice::from_raw_parts_mut(self.start.add(self.size - 2 * count) as *mut u16, count) }
+    }
+
+    pub fn first_values<'a>(&'a mut self, count: usize) -> &'a mut [u16] {
+        unsafe { core::slice::from_raw_parts_mut(self.start as *mut u16, count) }
+    }
+}

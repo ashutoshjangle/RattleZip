@@ -1,0 +1,84 @@
+== silesia_zip9.zip
+        size   rattle libdeflate       isal    zlib-ng    zlib-rs  vs-first name
+     6627202     2847       1769       1442       1105       1168   +60.9%  reymont
+     6152192     1262        704        658        556        547   +79.3%  ooffice
+     9970564     1945       1262       1044        840        888   +54.1%  mr
+    41458703     2450       1567       1265        972       1018   +56.3%  webster
+     7251944      920        608        523        515        504   +51.3%  sao
+    10192446     2297       1280       1052        811        864   +79.5%  dickens
+    10085684     1361       1128        883        835        809   +20.7%  osdb
+     8474240      966        572        519        433        450   +68.9%  x-ray
+    33553445     5471       4835       3751       2797       2811   +13.2%  nci
+     5345280     4331       3324       2568       2173       2233   +30.3%  xml
+    21606400     2413       1765       1396       1259       1273   +36.7%  samba
+    51220480     1416        954        826        760        748   +48.4%  mozilla
+total: 12 entries, 211938580 bytes from 67631702, decode 1922 MB/s (110.213 ms), crc 27715 MB/s
+libdeflate: 12 entries, 211938580 bytes from 67631702, decode 1285 MB/s (164.892 ms)
+isal: 12 entries, 211938580 bytes from 67631702, decode 1081 MB/s (195.953 ms)
+zlib-ng: 12 entries, 211938580 bytes from 67631702, decode 926 MB/s (228.772 ms)
+zlib-rs: 12 entries, 211938580 bytes from 67631702, decode 937 MB/s (226.017 ms)
+== silesia_7z5.zip
+        size   rattle libdeflate       isal    zlib-ng    zlib-rs  vs-first name
+    10192446     2285       1263       1043        787        834   +80.9%  dickens
+    51220480     1517       1000        875        762        764   +51.7%  mozilla
+     9970564     1948       1291       1024        813        874   +50.9%  mr
+    33553445     4120       3948       2942       2506       2495    +4.4%  nci
+     6152192     1259        683        632        509        506   +84.3%  ooffice
+    10085684     1638       1255       1019        898        897   +30.5%  osdb
+     6627202     2624       1609       1355       1092       1161   +63.1%  reymont
+    21606400     2188       1654       1300       1200       1219   +32.3%  samba
+     7251944      876        596        512        489        484   +47.0%  sao
+    41458703     2291       1504       1218        918        951   +52.3%  webster
+     8474240      978        658        554        440        480   +48.6%  x-ray
+     5345280     3867       3080       2359       1995       2036   +25.6%  xml
+total: 12 entries, 211938580 bytes from 65634590, decode 1903 MB/s (111.320 ms), crc 27373 MB/s
+libdeflate: 12 entries, 211938580 bytes from 65634590, decode 1292 MB/s (164.030 ms)
+isal: 12 entries, 211938580 bytes from 65634590, decode 1079 MB/s (196.289 ms)
+zlib-ng: 12 entries, 211938580 bytes from 65634590, decode 901 MB/s (234.998 ms)
+zlib-rs: 12 entries, 211938580 bytes from 65634590, decode 922 MB/s (229.708 ms)
+== enwik9_orig.zip
+        size   rattle libdeflate       isal    zlib-ng    zlib-rs  vs-first name
+  1000000000     2104       1319       1087        854        880   +59.5%  enwik9
+total: 1 entries, 1000000000 bytes from 322591970, decode 2104 MB/s (475.167 ms), crc 21653 MB/s
+libdeflate: 1 entries, 1000000000 bytes from 322591970, decode 1319 MB/s (758.011 ms)
+isal: 1 entries, 1000000000 bytes from 322591970, decode 1087 MB/s (919.154 ms)
+zlib-ng: 1 entries, 1000000000 bytes from 322591970, decode 854 MB/s (1169.870 ms)
+zlib-rs: 1 entries, 1000000000 bytes from 322591970, decode 880 MB/s (1135.659 ms)
+== enwik9_zip1.zip
+        size   rattle libdeflate       isal    zlib-ng    zlib-rs  vs-first name
+  1000000000     2021       1202        946        810        868   +68.1%  enwik9
+total: 1 entries, 1000000000 bytes from 378104061, decode 2021 MB/s (494.560 ms), crc 21528 MB/s
+libdeflate: 1 entries, 1000000000 bytes from 378104061, decode 1202 MB/s (831.355 ms)
+isal: 1 entries, 1000000000 bytes from 378104061, decode 946 MB/s (1056.463 ms)
+zlib-ng: 1 entries, 1000000000 bytes from 378104061, decode 810 MB/s (1233.550 ms)
+zlib-rs: 1 entries, 1000000000 bytes from 378104061, decode 868 MB/s (1150.820 ms)
+== toolchain_zip6.zip
+total: 236 entries, 879252594 bytes from 287792270, decode 1700 MB/s (516.967 ms), crc 25589 MB/s
+libdeflate: 236 entries, 879252594 bytes from 287792270, decode 1079 MB/s (814.458 ms)
+isal: 236 entries, 879252594 bytes from 287792270, decode 967 MB/s (908.968 ms)
+zlib-ng: 236 entries, 879252594 bytes from 287792270, decode 877 MB/s (1001.733 ms)
+zlib-rs: 236 entries, 879252594 bytes from 287792270, decode 869 MB/s (1010.852 ms)
+== mixed_zip6.zip
+total: 1209 entries, 581507684 bytes from 159983887, decode 4266 MB/s (136.303 ms), crc 20958 MB/s
+libdeflate: 1209 entries, 581507684 bytes from 159983887, decode 2756 MB/s (210.929 ms)
+isal: 1209 entries, 581507684 bytes from 159983887, decode 1905 MB/s (305.169 ms)
+zlib-ng: 1209 entries, 581507684 bytes from 159983887, decode 1822 MB/s (319.031 ms)
+zlib-rs: 1209 entries, 581507684 bytes from 159983887, decode 1921 MB/s (302.654 ms)
+== rattle_src_zip6.zip
+total: 69941 entries, 1039870414 bytes from 222799529, decode 2392 MB/s (434.563 ms), crc 18774 MB/s
+libdeflate: 69941 entries, 1039870414 bytes from 222799529, decode 1917 MB/s (542.420 ms)
+isal: 69941 entries, 1039870414 bytes from 222799529, decode 1339 MB/s (776.070 ms)
+zlib-ng: 69941 entries, 1039870414 bytes from 222799529, decode 1346 MB/s (772.411 ms)
+zlib-rs: 69941 entries, 1039870414 bytes from 222799529, decode 1303 MB/s (797.850 ms)
+== rattle_src_7z9.zip
+total: 69945 entries, 1039868922 bytes from 213764075, decode 2174 MB/s (478.200 ms), crc 18511 MB/s
+libdeflate: 69945 entries, 1039868922 bytes from 213764075, decode 1682 MB/s (618.118 ms)
+isal: 69945 entries, 1039868922 bytes from 213764075, decode 1174 MB/s (885.580 ms)
+zlib-ng: 69945 entries, 1039868922 bytes from 213764075, decode 1250 MB/s (831.738 ms)
+zlib-rs: 69945 entries, 1039868922 bytes from 213764075, decode 1207 MB/s (861.164 ms)
+== many_small_zip64.zip
+total: 83278 entries, 191924065 bytes from 91153300, decode 1075 MB/s (178.450 ms), crc 10763 MB/s
+libdeflate: 83278 entries, 191924065 bytes from 91153300, decode 782 MB/s (245.226 ms)
+isal: 83278 entries, 191924065 bytes from 91153300, decode 564 MB/s (340.060 ms)
+zlib-ng: 83278 entries, 191924065 bytes from 91153300, decode 519 MB/s (369.743 ms)
+zlib-rs: 83278 entries, 191924065 bytes from 91153300, decode 489 MB/s (392.300 ms)

@@ -1,0 +1,73 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: contracts removed, u16 helpers added.
+
+//! Wide loads and stores in a slice of bytes, or of 16-bit values.
+
+use core::slice::chunk_at_mut;
+
+#[inline(always)]
+pub fn load16(s: &[u8], at: usize) -> u16
+{
+    let s = s.split_at(at).1;
+    s[0] as u16 | (s[1] as u16) << 8
+}
+
+#[inline(always)]
+pub fn load32(s: &[u8], at: usize) -> u32
+{
+    let s = s.split_at(at).1;
+    load16(s, 0) as u32 | (load16(s, 2) as u32) << 16
+}
+
+#[inline(always)]
+pub fn load64(s: &[u8], at: usize) -> u64
+{
+    let s = s.split_at(at).1;
+    load32(s, 0) as u64 | (load32(s, 4) as u64) << 32
+}
+
+#[inline(always)]
+pub fn store16(s: &mut [u8], at: usize, word: u16)
+{
+    *chunk_at_mut(s, at) = word.to_le_bytes();
+}
+
+#[inline(always)]
+pub fn store64(s: &mut [u8], at: usize, word: u64)
+{
+    *chunk_at_mut(s, at) = word.to_le_bytes();
+}
+
+/// It reads all the bytes before it writes any, so the two ranges may overlap.
+#[inline(always)]
+pub fn copy32(s: &mut [u8], from: usize, to: usize)
+{
+    let chunk: [u8; 32] = *chunk_at_mut(s, from);
+    *chunk_at_mut(s, to) = chunk;
+}
+
+pub fn put(target: &mut [u8], at: usize, source: &[u8])
+{
+    target
+        .split_at_mut(at)
+        .1
+        .split_at_mut(source.len())
+        .0
+        .copy_from_slice(source);
+}
+
+/// Two values in one store.
+#[inline(always)]
+pub fn store_pair(s: &mut [u16], at: usize, pair: [u16; 2])
+{
+    *chunk_at_mut(s, at) = pair;
+}
+
+/// Thirty-two values, read before any is written.
+#[inline(always)]
+pub fn copy_wide(s: &mut [u16], from: usize, to: usize)
+{
+    let chunk: [u16; 32] = *chunk_at_mut(s, from);
+    *chunk_at_mut(s, to) = chunk;
+}

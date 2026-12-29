@@ -1,0 +1,176 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: the symbols of each length have a row of their own, so that a header can be sorted while it is
+// read, and the words of the codes come from a table of numbers with their bits reversed.
+
+//! A prefix code in canonical order (RFC 1951, 3.2.2).
+
+use core::operations::transmute;
+use core::simd::Simd;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+
+/// All of the code space, in codes of 15 bits.
+const WHOLE: u32 = 1 << 15;
+
+/// The room for the symbols of one length: all 288 that there may be, and what a wider store writes after them.
+pub const ROW: usize = 296;
+/// The room for the rows of a code.
+pub const ROOM: usize = 16 * ROW;
+
+/// The room for the words of codes of up to 12 bits, in the same rows.
+pub const WORDS: usize = 13 * ROW;
+
+#[derive(Drop)]
+pub struct Code {
+    /// The place after the last symbol of each length in `sorted`. Those of length `n` start at `n * ROW`.
+    pub next: [u16; 16],
+    /// `ROOM` symbols.
+    pub sorted: &'static mut [u16],
+    /// How much of the code space the codes up to each length use.
+    pub used: [u32; 16],
+}
+
+/// Where the rows start.
+const fn starts() -> [u16; 16]
+{
+    let mut all = [0; 16];
+    let mut i = 0;
+    while i < 16 {
+        all[i] = (i * ROW) as u16;
+        i += 1;
+    }
+    all
+}
+
+pub static STARTS: [u16; 16] = starts();
+
+/// Each number below 4096 with its 16 bits in the opposite order, and room for a load of sixteen from the last one on.
+const fn reversed() -> [u16; 4096 + 16]
+{
+    let mut all = [0; 4096 + 16];
+    let mut i = 1;
+    while i < 4096 {
+        // The highest bit of `i` comes from half of it.
+        all[i] = all[i / 2] / 2 | ((i & 1) << 15) as u16;
+        i += 1;
+    }
+    all
+}
+
+static REVERSED: [u16; 4096 + 16] = reversed();
+
+/// The lowest `count` bits of a number below 4096, the last one first.
+#[inline(always)]
+pub fn reverse(number: usize, count: usize) -> usize
+{
+    (REVERSED[number] >> (16 - count)) as usize
+}
+
+type Four = Simd<u64, 4>;
+
+impl Code {
+    /// A code whose rows are in `sorted`, which has `ROOM` numbers of any kind: only symbols that were put there are read.
+    pub fn new(sorted: &'static mut [u16]) -> Code {
+        Code {
+            next: [0; 16],
+            sorted,
+            used: [0; 16],
+        }
+    }
+
+    /// Sorts the symbols of a code that is given by the length of each. There are at most 288.
+    pub fn set(&mut self, lengths: &[u8])
+    {
+        self.next = STARTS;
+        let mut symbol = 0;
+        while symbol < lengths.len() {
+            let length = lengths[symbol] as usize;
+            let k = self.next[length] as usize;
+            self.sorted[k] = symbol as u16;
+            self.next[length] = k as u16 + 1;
+            symbol += 1;
+        }
+        self.measure();
+    }
+
+    /// How many symbols have codes of `length` bits.
+    #[inline(always)]
+    pub fn count(&self, length: usize) -> usize
+    {
+        self.next[length] as usize - length * ROW
+    }
+
+    /// Finds how much of the code space the codes take, once the symbols are sorted. A sum of at most 288 parts of up to
+    /// half of it can't overflow.
+    #[inline(always)]
+    pub fn measure(&mut self)
+    {
+        let mut used = 0;
+        self.used[0] = 0;
+        let mut length = 1;
+        'sum: while length < 16 {
+            used += (self.count(length) as u32) << (15 - length);
+            self.used[length] = used;
+            length += 1;
+        }
+    }
+
+    /// Puts the words of the codes of up to `bits` bits, which is at most 12, in `words`: each is the code of the symbol
+    /// at the same place in `sorted`, as it is read. The codes must not take more than the whole code space: then those
+    /// of `n` bits are numbers below `1 << n`.
+    #[inline(always)]
+    pub fn set_words(&self, bits: usize, words: &mut [u16; WORDS])
+    {
+        let mut length = 1;
+        'lengths: while length <= bits {
+            let from = (self.used[length - 1] >> (15 - length)) as usize;
+            let count = self.count(length);
+            // Sixteen numbers at a time, in lanes of four, which the machine can shift.
+            let mask = ((1 << length) - 1) * 0x0001_0001_0001_0001;
+            let mut i = 0;
+            'words: loop {
+                let numbers: [u16; 16] = copy_chunk_at(&REVERSED, from + i);
+                let four: Four = Simd::from_array(unsafe { transmute(numbers) });
+                let four = (four >> Simd::splat(16 - length as u64)) & Simd::splat(mask);
+                *chunk_at_mut(words, length * ROW + i) = unsafe { transmute::<[u64; 4], [u16; 16]>(four.to_array()) };
+                i += 16;
+                if i >= count {
+                    break;
+                }
+            }
+            length += 1;
+        }
+    }
+
+    pub fn is_whole(&self) -> bool
+    {
+        self.used[15] == WHOLE
+    }
+
+    pub fn is_lone(&self) -> bool
+    {
+        self.used[15] == WHOLE / 2 && self.used[1] == WHOLE / 2
+    }
+
+    pub fn is_codeless(&self) -> bool
+    {
+        self.used[15] == 0
+    }
+
+    /// The symbol that `word` starts with and the length of its code, which is 0 if there is none.
+    #[inline(never)]
+    pub fn find(&self, word: u64) -> (usize, usize)
+    {
+        // The next fifteen bits, the first one highest.
+        let code = (reverse((word & 0xfff) as usize, 12) << 3 | reverse((word >> 12 & 7) as usize, 3)) as u32;
+        if code >= self.used[15] {
+            return (0, 0);
+        }
+        let mut length = 15;
+        while code < self.used[length - 1] {
+            length -= 1;
+        }
+        let rank = (code - self.used[length - 1]) >> (15 - length);
+        (self.sorted[length * ROW + rank as usize] as usize, length)
+    }
+}

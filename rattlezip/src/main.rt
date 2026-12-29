@@ -1,0 +1,232 @@
+//! RattleZip: a fast, parallel extractor of zip archives (stored and deflate entries), in Rattle.
+//!
+//!     rattlezip x ARCHIVE.zip [-o DIR] [-j THREADS]   extract (into DIR, default ".")
+//!     rattlezip t ARCHIVE.zip [-j THREADS]            test: decode and check every CRC, write nothing
+//!     rattlezip l ARCHIVE.zip                         list
+//!     rattlezip b ARCHIVE.zip [-r REPEATS] [-q]       benchmark: decode in memory on one thread
+//!
+//! With -a, all failures are shown, not only the first 20. With -L, links that point outside the output folder are made
+//! too. With -v, it prints how long each phase took, and
+//! with -vv what every task took.
+//! Exit status: 0 when every entry was extracted and its CRC matched, 2 when any entry failed,
+//! 1 for a usage error or an archive that cannot be read.
+//!
+//! This root is in the Rust dialect, so the archive's parsing gets checked arithmetic and indices.
+//! The inner loops (crc.rt, and the crate rzflate) are plain Rattle.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod bench;
+mod crc;
+mod engine;
+mod files;
+mod format;
+mod memory;
+mod pool;
+mod sys;
+
+use crate::crc::Crc;
+use crate::engine::{Archive, Engine};
+use crate::files::{Report, Target};
+use crate::format::{KIND_DIR, KIND_NONE, Zone};
+use crate::pool::Pool;
+use crate::sys::say;
+use std::io::Write;
+use std::time::Instant;
+
+/// Prints how long each phase took, with -v.
+struct Phases {
+    on: bool,
+    start: Instant,
+    last: u64,
+}
+
+impl Phases {
+    fn new() -> Phases {
+        Phases { on: false, start: Instant::now(), last: 0 }
+    }
+    fn mark(&mut self, name: &str) {
+        if self.on {
+            let now = self.start.elapsed().as_nanos() as u64;
+            say(format!("{:>12} {:>9} us", name, (now - self.last) / 1000));
+            self.last = now;
+        }
+    }
+}
+
+fn usage() -> u8 {
+    let _ = std::io::stderr().write_all(
+        b"usage: rattlezip x ARCHIVE.zip [-o DIR] [-j THREADS] [-L]\n       rattlezip t ARCHIVE.zip [-j THREADS]\n       rattlezip l ARCHIVE.zip\n       rattlezip b ARCHIVE.zip [-r REPEATS] [-q]\n",
+    );
+    1
+}
+
+fn parse_number(b: &[u8]) -> Option<usize> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut n: usize = 0;
+    for &c in b {
+        if c < b'0' || c > b'9' || n > 1_000_000 {
+            return None;
+        }
+        n = n * 10 + (c - b'0') as usize;
+    }
+    Some(n)
+}
+
+fn main() -> u8 {
+    let mut phases = Phases::new();
+    let mut args = std::env::args();
+    let _ = args.next_bytes();
+    let command = match args.next_bytes() {
+        Some(c) => c,
+        None => return usage(),
+    };
+    let mut archive: Option<&'static [u8]> = None;
+    let mut out: &'static [u8] = b".";
+    let mut threads = sys::processors();
+    let mut repeats = 5;
+    let mut quiet = false;
+    let mut any_links = false;
+    let mut tracing = false;
+    // How many failures are shown.
+    let mut most = 20;
+    loop {
+        let a = match args.next_bytes() {
+            Some(a) => a,
+            None => break,
+        };
+        if a == b"-o" {
+            match args.next_bytes() {
+                Some(d) if !d.is_empty() => out = d,
+                _ => return usage(),
+            }
+        } else if a.len() > 2 && a[0] == b'-' && a[1] == b'o' {
+            out = &a[2..];
+        } else if a == b"-j" {
+            match args.next_bytes().and_then(parse_number) {
+                Some(n) if n > 0 && n <= 1024 => threads = n,
+                _ => return usage(),
+            }
+        } else if a == b"-r" {
+            match args.next_bytes().and_then(parse_number) {
+                Some(n) if n > 0 => repeats = n,
+                _ => return usage(),
+            }
+        } else if a == b"-q" {
+            quiet = true;
+        } else if a == b"-v" {
+            phases.on = true;
+        } else if a == b"-vv" {
+            tracing = true;
+        } else if a == b"-a" {
+            most = usize::MAX;
+        } else if a == b"-L" {
+            any_links = true;
+        } else if archive.is_none() {
+            archive = Some(a);
+        } else {
+            return usage();
+        }
+    }
+    let archive = match archive {
+        Some(a) => a,
+        None => return usage(),
+    };
+    let testing = command == b"t";
+    let listing = command == b"l";
+    let timing = command == b"b";
+    if command != b"x" && !testing && !listing && !timing {
+        return usage();
+    }
+    let mut name = archive.to_vec();
+    name.push(0);
+    let fd = sys::open_read(&name);
+    if fd < 0 {
+        say(format!("rattlezip: cannot open {}", String::from_utf8_lossy(archive)));
+        return 1;
+    }
+    let fd = fd as u32;
+    let size = match sys::file_size(fd) {
+        Some(s) => s,
+        None => {
+            say(String::from("rattlezip: cannot read the archive's size"));
+            return 1;
+        }
+    };
+    let pool = Pool::new();
+    let zone = Zone::load();
+    let d = match format::read_directory(fd, size, &zone, pool, threads) {
+        Ok(d) => d,
+        Err(m) => {
+            say(format!("rattlezip: {}", m));
+            return 1;
+        }
+    };
+    phases.mark("directory");
+    if listing {
+        let mut text = Vec::new();
+        let mut i = 0;
+        while i < d.len() {
+            let e = d.entry(i);
+            if e.kind != KIND_NONE {
+                text.extend_from_slice(format!("{:>12} {:>12} {:>3} ", e.size, e.packed, e.method).as_bytes());
+                d.show(e, &mut text);
+                if e.kind == KIND_DIR {
+                    text.push(b'/');
+                }
+                text.push(b'\n');
+            }
+            i += 1;
+        }
+        return if std::io::stdout().write_all(&text).is_ok() { 0 } else { 1 };
+    }
+    if d.renamed > 0 {
+        say(format!("rattlezip: {} names were changed to stay inside the output folder", d.renamed));
+    }
+    let crc = Crc::new();
+    let a = Archive { fd, size, crc: &crc, d: &d };
+    if timing {
+        return bench::run(&a, repeats, quiet);
+    }
+    let report = Report::new();
+    let target = if testing {
+        None
+    } else {
+        match Target::open(out, &d, any_links) {
+            Ok(t) => Some(t),
+            Err(m) => {
+                say(format!("rattlezip: {}", m));
+                return 1;
+            }
+        }
+    };
+    let engine = Engine::new(&a, target.as_ref(), &report, threads, tracing);
+    phases.mark("plan");
+    engine.run(pool);
+    phases.mark("entries");
+    engine.print_trace();
+    if let Some(t) = &target {
+        t.finish(&report, pool);
+        phases.mark("finish");
+    }
+    let errors = report.take();
+    let mut shown = 0;
+    for (i, message) in &errors {
+        if shown == most {
+            say(format!("rattlezip: ... and {} more (-a shows all)", errors.len() - most));
+            break;
+        }
+        say(format!("rattlezip: {}: {}", d.text(d.entry(*i)), message));
+        shown += 1;
+    }
+    if d.miscounted {
+        say(format!("rattlezip: the archive has {} entries, which is not the number that it gives", d.len()));
+    }
+    if !errors.is_empty() {
+        say(format!("rattlezip: {} of {} entries failed", errors.len(), d.len()));
+    }
+    if !errors.is_empty() || d.miscounted { 2 } else { 0 }
+}

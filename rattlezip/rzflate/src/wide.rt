@@ -1,0 +1,350 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for RattleZip: the loops of symbols.rt, writing 16-bit values.
+
+//! The data of a block, written as 16-bit values. A value below 256 is a byte. One of 256 or more is a marker: it
+//! stands for the byte of the window before the start, at that place less 256, which is not known yet. So a thread
+//! can decode from the middle of a stream, and the markers are put right once the bytes before are known.
+
+use core::operations::select;
+
+use crate::Error;
+use crate::bits::Bits;
+use crate::bytes::{copy_wide, store_pair};
+use crate::copy::SLACK;
+use crate::symbols::{Found, Way, find, load};
+use crate::table::{NUMBER, Step};
+use crate::tables::{AWAY, BACK_STEPS, BACK_TOTALS, MAIN_STEPS, Tables};
+
+/// How far back a match may reach, and so how many markers come before the output.
+pub const WINDOW: usize = 32768;
+
+/// A match of any kind. It may write up to 64 values past its end.
+#[inline(always)]
+fn copy(window: &mut [u16], end: usize, run: usize, distance: usize) -> usize
+{
+    if distance < 32 {
+        return repeat(window, end, run, distance);
+    }
+    let stop = end + run;
+    let mut to = end;
+    'far: loop {
+        copy_wide(window, to - distance, to);
+        copy_wide(window, to + 32 - distance, to + 32);
+        to += 64;
+        if to >= stop {
+            return stop;
+        }
+    }
+}
+
+/// The values repeat, so they can come from one place, in steps of whole periods.
+#[inline(never)]
+fn repeat(window: &mut [u16], end: usize, run: usize, distance: usize) -> usize
+{
+    let stop = end + run;
+    if distance == 1 {
+        let value = window[end - 1];
+        window.split_at_mut(end).1.split_at_mut(run).0.fill(value);
+        return stop;
+    }
+    let mut to = end;
+    let mut step = distance;
+    'near: while to < stop {
+        copy_wide(window, end - distance, to);
+        to += step;
+        if step <= 16 {
+            step += step;
+        }
+    }
+    stop
+}
+
+/// Thirty-two bytes, which are sixteen values.
+#[inline(always)]
+unsafe fn copy16(from: *const u16, to: *mut u16)
+{
+    unsafe {
+        let chunk: [u8; 32] = (from as *const [u8; 32]).read_unaligned();
+        (to as *mut [u8; 32]).write_unaligned(chunk);
+    }
+}
+
+/// Takes an entry that is a whole step, and gives the place after its values, with no branch on what it is. Two values
+/// are written from the entry, and then a copy is made: of a match over them, or of anything after literals.
+#[inline(always)]
+unsafe fn take(step: *const Step, word: u64, to: *mut u16, width: usize) -> *mut u16
+{
+    unsafe {
+        let low = (*step).low as u32;
+        (to as *mut u32).write_unaligned(low & 0xff | (low & 0xff00) << 8);
+        // Literals have a distance of -1 or -2, and any place in the window serves as well.
+        let distance = (*step).base as i16 as i64 + (word >> (*step).before & (*step).low as u64) as i64;
+        let distance = select(distance < 0, AWAY as i64, distance);
+        let to = to.add((*step).count as usize);
+        let source = to.sub(distance as usize) as *const u16;
+        copy16(source, to);
+        if width > 16 {
+            copy16(source.add(16), to.add(16));
+        }
+        if width > 32 {
+            copy16(source.add(32), to.add(32));
+            copy16(source.add(48), to.add(48));
+        }
+        to.add((*step).run as usize)
+    }
+}
+
+/// As `steps` of symbols.rt, which says why it stays in bounds. No distance reaches too far, since the window starts
+/// with `WINDOW` values.
+#[inline(always)]
+fn steps(tables: &Tables, input: &[u8], bits: Bits, window: &mut [u16], end: usize, mask: u64, width: usize) -> (Bits, usize)
+{
+    unsafe {
+        let totals = tables.start();
+        let main = totals.add(MAIN_STEPS) as *const Step;
+        let back_totals = totals.add(BACK_TOTALS);
+        let back = totals.add(BACK_STEPS) as *const Step;
+        let back_mask = tables.back.mask();
+        let last = window.len() - SLACK;
+        let start = window.as_mut_ptr();
+        let first = input.as_ptr();
+        let (next_last, to_last) = (first.add(input.len() - 8), start.add(last));
+        let (mut next, mut to) = (first.add(bits.next), start.add(end));
+        let (mut word, mut count) = (bits.word, bits.count);
+        let mut at = (word & mask) as usize;
+        let mut total = *totals.add(at) as u64;
+        'steps: while next as usize <= next_last as usize && to as usize <= to_last as usize {
+            word |= load(next) << count;
+            next = next.add(((count ^ 63) >> 3) as usize);
+            count |= 56;
+            if total < NUMBER as u64 {
+                let second = word >> total;
+                count -= total;
+                let at2 = (second & mask) as usize;
+                let total2 = *totals.add(at2) as u64;
+                if total2 < NUMBER as u64 {
+                    let third = second >> total2;
+                    count -= total2;
+                    let at3 = (third & mask) as usize;
+                    total = *totals.add(at3) as u64;
+                    to = take(main.add(at), word, to, width);
+                    to = take(main.add(at2), second, to, width);
+                    word = third;
+                    at = at3;
+                    continue;
+                }
+                to = take(main.add(at), word, to, width);
+                word = second;
+                at = at2;
+                total = total2;
+                continue;
+            }
+            if total == NUMBER as u64 {
+                break;
+            }
+            let after = word.wrapping_shr(total as u32);
+            let there = (after & back_mask) as usize;
+            let more = *back_totals.add(there) as u64;
+            if more == NUMBER as u64 {
+                break;
+            }
+            let step = main.add(at);
+            let run = (*step).base as usize + (word >> (*step).before & (*step).low as u64) as usize;
+            let both = total + more;
+            word = word.wrapping_shr(both as u32);
+            count = count + 2 * NUMBER as u64 - both;
+            at = (word & mask) as usize;
+            total = *totals.add(at) as u64;
+            let step = back.add(there);
+            let distance = (*step).base as usize + (after >> (*step).before & (*step).low as u64) as usize;
+            let end = to as usize - start as usize;
+            to = start.add(copy(window, end / 2, run, distance));
+        }
+        let bits = Bits {
+            word,
+            count,
+            next: next as usize - first as usize,
+        };
+        (bits, (to as usize - start as usize) / 2)
+    }
+}
+
+#[inline(never)]
+fn full16(tables: &Tables, input: &[u8], bits: Bits, window: &mut [u16], end: usize) -> (Bits, usize)
+{
+    steps(tables, input, bits, window, end, tables.main.mask(), 16)
+}
+
+#[inline(never)]
+fn full32(tables: &Tables, input: &[u8], bits: Bits, window: &mut [u16], end: usize) -> (Bits, usize)
+{
+    steps(tables, input, bits, window, end, tables.main.mask(), 32)
+}
+
+#[inline(never)]
+fn full64(tables: &Tables, input: &[u8], bits: Bits, window: &mut [u16], end: usize) -> (Bits, usize)
+{
+    steps(tables, input, bits, window, end, tables.main.mask(), 64)
+}
+
+#[inline(always)]
+fn full(tables: &Tables, input: &[u8], bits: Bits, window: &mut [u16], end: usize) -> (Bits, usize)
+{
+    if tables.short == 16 {
+        full16(tables, input, bits, window, end)
+    } else if tables.short == 32 {
+        full32(tables, input, bits, window, end)
+    } else {
+        full64(tables, input, bits, window, end)
+    }
+}
+
+/// Takes an entry of any kind, also at the end of the input.
+#[inline(always)]
+fn any(
+    tables: &Tables,
+    bits: Bits,
+    step: Step,
+    total: u8,
+    window: &mut [u16],
+    end: usize,
+) -> Result<(Bits, usize), Error>
+{
+    let (bits, run, step, total) = if total < NUMBER {
+        (bits, step.run as usize, step, total)
+    } else {
+        if (total - NUMBER) as u64 > bits.count {
+            return Err(Error::Invalid);
+        }
+        let after = bits.skip((total - NUMBER) as u64);
+        let Some((back, more)) = tables.distance(after) else {
+            return Err(Error::Invalid)
+        };
+        (after, step.number(bits.word), back, more)
+    };
+    if total as u64 > bits.count {
+        return Err(Error::Invalid);
+    }
+    if run == 0 {
+        store_pair(window, end, [step.low & 255, step.low >> 8]);
+        return Ok((bits.skip(total as u64), end + step.count as usize));
+    }
+    let distance = step.number(bits.word);
+    Ok((bits.skip(total as u64), copy(window, end, run, distance)))
+}
+
+/// As `symbols` of symbols.rt. The window starts with `WINDOW` values, which may be markers.
+pub fn symbols(
+    tables: &Tables,
+    input: &[u8],
+    more: bool,
+    mut bits: Bits,
+    window: &mut [u16],
+    mut end: usize,
+) -> Result<(Bits, usize, Way), Error>
+{
+    let limit = window.len() - SLACK;
+    'turns: loop {
+        if input.len() - bits.next >= 8 && end <= limit {
+            (bits, end) = full(tables, input, bits, window, end);
+        }
+        if end > limit {
+            return Ok((bits, end, Way::Room));
+        }
+        if more && input.len() - bits.next < 8 {
+            return Ok((bits, end, Way::Input));
+        }
+        bits = bits.fill(input);
+        let (step, total) = match find(tables, bits) {
+            Found::Entry(step, total) => (step, total),
+            Found::End(length) => {
+                return if length > bits.count {
+                    Err(Error::Invalid)
+                } else {
+                    Ok((bits.skip(length), end, Way::Ended))
+                };
+            }
+            Found::Nothing => return Err(Error::Invalid),
+        };
+        (bits, end) = any(tables, bits, step, total, window, end)?;
+    }
+}
+
+/// Bytes as values.
+pub fn widen(source: &[u8], target: &mut [u16])
+{
+    let len = source.len();
+    let mut i = 0;
+    'bytes: while i < len {
+        target[i] = source[i] as u16;
+        i += 1;
+    }
+}
+
+/// Values that are all bytes, as bytes.
+pub fn narrow(source: &[u16], target: &mut [u8])
+{
+    let len = source.len();
+    let mut i = 0;
+    'values: while i < len {
+        target[i] = source[i] as u8;
+        i += 1;
+    }
+}
+
+/// Puts the bytes of `before`, the window before the start, in place of the markers.
+pub fn resolve(values: &[u16], before: &[u8], target: &mut [u8])
+{
+    // One lookup serves both kinds of value.
+    let mut bytes = [0u8; 256 + WINDOW];
+    let mut i = 0;
+    'same: while i < 256 {
+        bytes[i] = i as u8;
+        i += 1;
+    }
+    crate::bytes::put(&mut bytes, 256, before.split_at(WINDOW).0);
+    let len = values.len();
+    let mut i = 0;
+    'values: while i < len {
+        // No value is above 256 + WINDOW, since the window started with these markers.
+        target[i] = bytes[values[i] as usize];
+        i += 1;
+    }
+}
+
+/// Puts `WINDOW` markers before the output: the one at `i` stands for the byte `WINDOW - i` before the start.
+pub fn mark(window: &mut [u16])
+{
+    let mut i = 0;
+    'markers: while i < WINDOW {
+        window[i] = (256 + i) as u16;
+        i += 1;
+    }
+}
+
+/// The place after the last marker in `window[from..to]`, or `from` if there is none.
+pub fn last_marker(window: &[u16], from: usize, to: usize) -> usize
+{
+    let mut at = to;
+    'chunks: while at - from >= 16 {
+        let chunk: [u16; 16] = core::slice::copy_chunk_at(window, at - 16);
+        let mut any = 0;
+        let mut k = 0;
+        'lanes: while k < 16 {
+            any |= chunk[k];
+            k += 1;
+        }
+        if any >= 256 {
+            break;
+        }
+        at -= 16;
+    }
+    'values: while at > from {
+        if window[at - 1] >= 256 {
+            return at;
+        }
+        at -= 1;
+    }
+    from
+}
